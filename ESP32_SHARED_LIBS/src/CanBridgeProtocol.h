@@ -34,6 +34,11 @@
 #ifndef CAN_BRIDGE_AUTH_KEY
 #define CAN_BRIDGE_AUTH_KEY CAN_BRIDGE_DEFAULT_KEY
 #endif
+// Deliberate setup mode only: allow the shared default bridge key / default "OASMan" name on the
+// bridge profile without unique per-vehicle provisioning. Default 0 = fail closed.
+#ifndef CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING
+#define CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING 0
+#endif
 
 // CANREPORT (cmd 40) args[] layout. All multi-byte fields are little-endian.
 #define CAN_REPORT_VERSION 3

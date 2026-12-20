@@ -68,16 +68,25 @@ private:
     // Goal arbitration: an automatic (height-hold) goal never overwrites a running goal; an explicit
     // user goal queues behind it and cancels the active routine. Auto goals can be cancelled on
     // OFF / CAN caution.
-    std::atomic<bool> goalIsAuto{false};
+    // Goal provenance: explicit user commands are preserved through OFF/CAUTION and may preempt a
+    // running routine; every automatic source is cancellable. Protective = automatic min-ride air-up
+    // fill that must be allowed to finish while CAUTION persists (but is cancelled OFF).
+    enum class GoalSource : uint8_t
+    {
+        User = 0,
+        Auto = 1,
+        Protective = 2,
+    };
+    std::atomic<uint8_t> goalSource{(uint8_t)GoalSource::User};
     std::atomic<bool> cancelGoalRequested{false};
     std::mutex goalMx; // serializes goal command / pending / arm state across tasks
     bool pendingGoalValid = false;
     int pendingGoal = 0;
     bool pendingOnlyAirUp = false;
-    bool pendingIsAuto = false;
+    uint8_t pendingSource = (uint8_t)GoalSource::User;
     std::function<void()> pendingOnComplete;
-    bool initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, bool isAuto);
-    void armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, bool isAuto);
+    bool initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, GoalSource source);
+    void armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source);
     void trackPressureStability();
     bool isPressureStable();
 
@@ -91,7 +100,11 @@ public:
     bool initPressureGoal(int newPressure, bool onlyAirUp, std::function<void()> onComplete = nullptr);
     // Automatic height-hold goal: refused if a goal routine is already running, cancellable.
     bool initPressureGoalAuto(int newPressure, bool onlyAirUp);
-    void cancelAutoGoalIfActive();
+    // Automatic protective air-up (min-ride floor): survives CAUTION, cancelled OFF.
+    bool initPressureGoalProtected(int newPressure);
+    // Cancel automatic goals (User goals untouched). keepProtective=true keeps a running/pending
+    // Protective goal (CAUTION); false cancels it too (OFF). Pending automatic goals are discarded.
+    void cancelAutoGoalIfActive(bool keepProtective = false);
     void loop();
     void readInputs();
     float readLevelSensorRaw();

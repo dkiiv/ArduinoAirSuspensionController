@@ -159,7 +159,7 @@ a_lat = v^2 * tan(steering_wheel_angle_deg / steer_ratio * pi/180) / wheelbase_m
 - Sign follows steering sign; positive/negative doesn't matter for roll magnitude, keep the DBC sign.
 - Reported only when speed valid **and** steering valid **and** `wheelbase_m > 0.1` **and**
   `steer_ratio > 0.5`; otherwise `LAT_ACCEL_VALID` flag is clear.
-- Sent in `CANREPORT` v2 as `i16` LE at offset 16, units 0.01 m/s² (e.g. 1217 = 12.17 m/s²), clamped to
+- Sent in `CANREPORT` v3 as `i16` LE at offset 16, units 0.01 m/s² (e.g. 1217 = 12.17 m/s²), clamped to
   ±327.67 m/s². It is an advisory/expected value from a simple kinematic model — no tire slip, no
   suspension geometry, no lateral load transfer; good enough as a roll expectation, not a traction metric.
 
@@ -211,7 +211,7 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-83 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+85 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -227,6 +227,20 @@ decoded values every 10 s. On the board:
   and the 1 Hz `VEH fresh=1 bridge=1 caution=0 awake=1 bus0=1 bus1=1 spd=.. gear=.. steer=.. age=..` line.
 - Verify with a real drive: speed matches the touchscreen, gear follows P/R/N/D, steering sign follows the
   wheel.
+
+- **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg` sets a
+  unique `ble_name=` (exact manifold saved `bleName`, not the shared default `OASMan`) and a unique
+  non-zero `bridge_key=` (not `CAN_BRIDGE_DEFAULT_KEY`); build the manifold with the matching
+  `-DCAN_BRIDGE_AUTH_KEY=0x...` and set its saved `bleName` to the same name. For a deliberate
+  bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
+- **CAN message integrity:** `DI_speed` (CRC) and `SCCM_steeringAngleSensor` (checksum/counter) fields in
+  the Tesla DBC are **not validated** by the decoder. SNA, DLC, replay/repeat freshness (1 s) and
+  plausibility ranges are checked, but plausible corrupted/replayed frames are accepted. Do not rely on
+  this bridge as protection against corrupted or replayed CAN traffic until per-message CRC/counter checks
+  are implemented; treat CAN as trusted-wire input.
+- **Passkey alignment:** bridge default `CAN_BRIDGE_PASSKEY` (202778) now matches the shared
+  `BLE_PASSKEY` default in `ESP32_SHARED_LIBS/src/user_defines.h` (202778, same as `origin/tesla`). If the
+  manifold passkey was changed in the app/NVS, rebuild the bridge with `-DCAN_BRIDGE_PASSKEY=<value>`.
 
 ## Not yet done / next
 

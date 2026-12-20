@@ -85,7 +85,7 @@
 
 // pass key is 6 digits, add zeros to the beginning of it to make it 6 in total
 // For example, if your pass is 2027 please type 002027
-#define BLE_PASSKEY 202777
+#define BLE_PASSKEY 202778
 
 /* turns on/off some test features for debug use. Best left false */
 #define TEST_MODE false

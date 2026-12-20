@@ -354,7 +354,7 @@ static void test_vehicle_state(void)
 
 static void test_report_packet(void)
 {
-    printf("packet encoding (CANREPORT v2)\n");
+    printf("packet encoding (CANREPORT v3)\n");
     can_bridge_report_t r = {.version = CAN_REPORT_VERSION,
                              .flags = CAN_REPORT_FLAG_AWAKE | CAN_REPORT_FLAG_SPEED_VALID |
                                       CAN_REPORT_FLAG_STEER_VALID | CAN_REPORT_FLAG_LAT_ACCEL_VALID,
@@ -363,7 +363,8 @@ static void test_report_packet(void)
                              .steer_deg10 = -808,
                              .seq = 0x12345678,
                              .uptime_ms = 0x9ABCDEF0,
-                             .lat_accel_ms2 = -1217};
+                             .lat_accel_ms2 = -1217,
+                             .sample_age_ms = 234};
     uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE];
     can_bridge_encode_report(pkt, &r);
     check(pkt[0] == 40 && pkt[1] == 0 && pkt[2] == 0 && pkt[3] == 0, "cmd 40, sender/recipient zero");
@@ -374,10 +375,13 @@ static void test_report_packet(void)
     check(o.speed_ms10 == 1111 && o.steer_deg10 == -808, "speed + negative steering round-trip");
     check(o.seq == 0x12345678 && o.uptime_ms == 0x9ABCDEF0, "seq + uptime round-trip");
     check(o.lat_accel_ms2 == -1217, "lateral accel round-trip");
+    check(o.sample_age_ms == 234, "sample_age_ms round-trip (nonzero)");
     uint8_t auth[CAN_BRIDGE_BTOAS_SIZE];
-    can_bridge_encode_auth(auth, 202778);
+    can_bridge_encode_auth_key(auth, 202778, 0x11223344u);
     check(auth[0] == 22 && auth[4] == (202778 & 0xFF) && auth[12] == CAN_BRIDGE_ROLE_CAN_BRIDGE && auth[8] == 0,
           "auth packet: cmd 22, passkey LE, role byte, result waiting");
+    check(auth[13] == 0x44 && auth[14] == 0x33 && auth[15] == 0x22 && auth[16] == 0x11,
+          "auth packet: bridge key LE at args[9..12]");
     check(can_bridge_auth_result(auth, sizeof(auth)) == -1, "auth request classifies as waiting");
     auth[8] = 1;
     check(can_bridge_auth_result(auth, sizeof(auth)) == 1, "auth success classifies as 1");

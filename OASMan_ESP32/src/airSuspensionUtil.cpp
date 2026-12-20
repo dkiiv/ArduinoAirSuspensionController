@@ -261,14 +261,15 @@ bool isAnyWheelActive()
 }
 
 // function renamed to 'bag stretch'
-static void initPressureGoalWithStretch(byte wheelNum, int goal)
+static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource)
 {
     Wheel *w = getWheel(wheelNum);
     int belowP = getAirUpBagStretchTriggerBelowPressure();
     int unroll = getAirUpBagStretchPressure();
     // the functionality of this feature was changed a bit from the original idea. I've kind of deemed the original idea of 'going past the pressure' kind of useless on it's own, as it's just going to make almost every time you go to a preset be inaccurate.
     // instead what this function will do is check if the current pressure is below the AirUpBagStretchTriggerBelowPressure, which by default is 40psi, and if it is, it will go to the AirUpBagStretchPressure pressure + goal first in order to stretch the bag out.
-    if (!getheightSensorMode() && // don't do this feature if height sensor mode is enabled
+    if (!autoSource && // automatic goals (rise-on-start) are single-stage and cancellable
+        !getheightSensorMode() && // don't do this feature if height sensor mode is enabled
         unroll > 0 && // unroll being 0 is functionally disabled
         //goal < unroll && // only run if the goal pressure is below stretch pressure, otherwise no need to stretch if it's already going past it // UPDATE: unroll is now just an addition to goal, so this check is unnecessary
         goal > w->getSelectedInputValue() && // only run if we are airing up
@@ -276,6 +277,10 @@ static void initPressureGoalWithStretch(byte wheelNum, int goal)
     {
         w->initPressureGoal(goal + unroll, true, [w, goal]()
                             { w->initPressureGoal(goal); }); //this could technically be initPressureGoalWithStretch (recursive) but with a chance of an infinite loop, so we will go straight to initPressureGoal for now unless we want to add more functionality and failsafe checks to initPressureGoalWithStretch in the future
+    }
+    else if (autoSource)
+    {
+        w->initPressureGoalAuto(goal, false);
     }
     else
     {
@@ -292,7 +297,7 @@ byte getActiveProfileIndex()
     return activeProfileCommanded.load() ? activeProfileIndex.load() : getbaseProfile();
 }
 
-void loadProfileAirUp(int profileIndex)
+static void loadProfileAirUpInternal(int profileIndex, bool autoSource)
 {
     if (profileIndex >= MAX_PROFILE_COUNT)
     {
@@ -308,13 +313,24 @@ void loadProfileAirUp(int profileIndex)
     // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
     if (getheightSensorMode() && heightHoldEnabled())
     {
-        heightHoldCancelAutoGoals(); // explicit user preset preempts any automatic hold goal
+        if (!autoSource)
+            heightHoldCancelAutoGoals(); // explicit user preset preempts any automatic hold goal
         heightHoldAdjustPresetGoals(goals);
     }
-    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER]);
-    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER]);
+    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource);
+    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource);
+    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource);
+    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource);
+}
+
+void loadProfileAirUp(int profileIndex)
+{
+    loadProfileAirUpInternal(profileIndex, false);
+}
+
+void loadProfileAirUpAuto(int profileIndex)
+{
+    loadProfileAirUpInternal(profileIndex, true);
 }
 
 void airOutWithSafetyCheck()
@@ -354,6 +370,10 @@ bool isVehicleOn()
 bool isVehicleInUse()
 {
     if (getBLEConnectedClientCount() > 0)
+        return true;
+    // Motion unresolved (last seen driving / not in P, no fresh parked report since): treat the
+    // vehicle as in-use so it stays in CAUTION with min-ride protection instead of selecting OFF.
+    if (vehicleSignalsMotionUnresolved())
         return true;
     VehicleSignals v;
     if (vehicleSignalsBridgeConnected() && vehicleSignalsGet(v))
@@ -500,7 +520,11 @@ void riseOnStartLoop()
 {
     if (!s_riseOnStartPending)
         return;
-    if (getsafetyMode() || !isVehicleInUse() || vehicleSignalsCanCaution())
+    // Deferred automatic preset: requires stable vehicle-in-use, no CAN caution, AND fresh valid
+    // speed evidence from the bridge (never load a bidirectional preset on untrusted/missing data).
+    VehicleSignals v = {};
+    const bool healthySpeed = vehicleSignalsGet(v) && v.speedValid && !vehicleSignalsCanCaution();
+    if (getsafetyMode() || !isVehicleInUse() || !healthySpeed)
     {
         s_riseSinceMs = 0;
         return;
@@ -510,7 +534,7 @@ void riseOnStartLoop()
     if (millis() - s_riseSinceMs >= 1500)
     {
         s_riseOnStartPending = false;
-        loadProfileAirUp(RIDE_HEIGHT_PRESET_NUMBER);
+        loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER);
     }
 }
 #pragma endregion

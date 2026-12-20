@@ -106,9 +106,28 @@ void app_main(void)
     vehicle_state_t vs;
     vehicle_state_init(&vs, &profile);
 
-    ble_bridge_init(CAN_BRIDGE_PASSKEY, profile.bridge_key ? profile.bridge_key : (uint32_t)CAN_BRIDGE_AUTH_KEY,
-                    profile.ble_name);
-
+    // Fail closed: the bridge only connects with explicit per-vehicle provisioning. The shared
+    // default key ("OASM") and the default "OASMan" manifold name are rejected unless built with
+    // -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 for a deliberate bench/setup session.
+    bool bleProvisioned = false;
+#if CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING
+    bleProvisioned = true;
+#else
+    bleProvisioned = profile.valid && profile.ble_name[0] && strcmp(profile.ble_name, "OASMan") != 0 &&
+                     profile.bridge_key != 0 && profile.bridge_key != (uint32_t)CAN_BRIDGE_DEFAULT_KEY;
+#endif
+    if (bleProvisioned)
+    {
+        ble_bridge_init(CAN_BRIDGE_PASSKEY, profile.bridge_key ? profile.bridge_key : (uint32_t)CAN_BRIDGE_AUTH_KEY,
+                        profile.ble_name);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "BLE disabled: not provisioned. Set unique ble_name= (not 'OASMan') and bridge_key= "
+                      "(non-zero, not default) in profile.cfg and build the manifold with the matching "
+                      "-DCAN_BRIDGE_AUTH_KEY=...; or build this firmware with -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 "
+                      "for a deliberate bench setup.");
+    }
     uint32_t last_report = 0;
     uint32_t last_stat = now_ms();
     can_bridge_report_t last = {0};

@@ -19,6 +19,6 @@ bool heightHoldEnabled();
 // explicit preset goals so changing preset doesn't level the twist away. Returns true if adjusted.
 bool heightHoldAdjustPresetGoals(int goals[4]);
 
-// Cancel any height-hold (automatic) goal routine currently running on the wheels. Explicit user
-// goals are untouched. Called on OFF / CAUTION and before an explicit preset load.
-void heightHoldCancelAutoGoals();
+// Cancel every automatic goal routine (User goals untouched). keepProtective=true keeps a
+// running min-ride air-up fill during CAUTION; false cancels everything automatic (OFF).
+void heightHoldCancelAutoGoals(bool keepProtective = false);

@@ -32,6 +32,8 @@ void initializeADS();
 void setupManifold();
 bool isAnyWheelActive();
 void loadProfileAirUp(int profileIndex);
+// Automatic (cancellable, non-preempting) preset load used by deferred rise-on-start.
+void loadProfileAirUpAuto(int profileIndex);
 void accessoryWireSetup();
 void accessoryWireLoop();
 void ebrakeWireSetup();

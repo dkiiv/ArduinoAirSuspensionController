@@ -77,7 +77,25 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   vent, automatic goal cancelled, no twist adoption, min-ride air-up only — see `docs/height-hold.md`),
   height hold also treats missing speed validity as caution, pressure-mode sensorless leveling pauses, and
   `accessoryWireLoop()` keeps vehicle-on for a 60 s grace after the last bridge data instead of treating
-  the link drop as vehicle-off (no shutdown / air-out-on-shutoff from a lost bridge).
+  the link drop as vehicle-off (no shutdown / air-out-on-shutoff from a lost bridge). The motion latch also
+  keeps `isVehicleInUse()` true until a fresh parked report, so no-phone/no-ACC CAN loss stays in CAUTION
+  with protective min-ride lift rather than OFF.
+- **Provisioning is fail-closed:** the bridge only starts BLE when `profile.cfg` has a non-empty
+  `ble_name` (not the shared default `OASMan`) and a non-zero `bridge_key` that is not
+  `CAN_BRIDGE_DEFAULT_KEY`; the manifold rejects the bridge role unless its build uses a matching
+  non-default `CAN_BRIDGE_AUTH_KEY`. Build a deliberate bench/setup exception with
+  `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1` on both sides. This makes cross-connection between two
+  identically-defaulted vehicles impossible by default; two installs copying the same custom values are
+  still the operator's responsibility to make unique per vehicle.
+- **Passkey:** both firmwares now default to `BLE_PASSKEY = 202778` in
+  `ESP32_SHARED_LIBS/src/user_defines.h`, matching `origin/tesla`; the DualCAN default `CAN_BRIDGE_PASSKEY`
+  is 202778 too. If the manifold app/NVS passkey was changed, build the bridge with
+  `-DCAN_BRIDGE_PASSKEY=<value>`.
+- **CAN message integrity gap (documented, not implemented):** the Tesla `DI_speed` (CRC) and
+  `SCCM_steeringAngleSensor` (checksum/counter) messages carry integrity fields that the current bridge
+  decoder does **not** validate. Plausible corrupted/replayed speed or steering frames can be accepted
+  (SNA, DLC, range and signal freshness are checked). Treat CAN data as trusted-wire input for now; add
+  per-message CRC/counter checks before relying on it against corrupted/replayed traffic.
 
 ## Vehicle-on semantics
 
@@ -115,7 +133,7 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 83/83 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+- `DualCAN_ESP32/test/run_tests.sh`: 85/85 checks (DBC parser on the real opendbc Tesla DBC + synthetic
   non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
   scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;

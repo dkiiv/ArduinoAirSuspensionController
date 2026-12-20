@@ -58,9 +58,11 @@ of a parked car; only a fresh awake parked report clears the latch). While in us
 operates on the side of caution:
 
 - **Never vents and makes no hold corrections** — it does not assume the car is parked/moving and never
-  airs down on untrusted data. Any automatic (height-hold) goal already in flight is cancelled
-  (`cancelAutoGoalIfActive()`): the wheel routine stops, closes its valves and does not run the final
-  recheck/vent rounds. Explicit user commands are not cancelled.
+  airs down on untrusted data. Any automatic (height-hold or legacy) goal already in flight is cancelled
+  (`cancelAutoGoalIfActive(true)`): the wheel routine stops, closes its valves and does not run the final
+  recheck/vent rounds. **Exception:** a protective min-ride air-up fill (`GoalSource::Protective`,
+  `onlyAirUp`) is explicitly kept running through CAUTION so the floor lift completes; it is cancelled
+  on OFF. Explicit user commands are not cancelled.
 - **No twist adoption** — targets keep the last accepted twist state.
 - **Only the hard min-ride floor lifts** (air up only). Its goal is clamped to at least
   `minRide + 1 %` and at least current height + 0.5 %, so it can never command a descent; the wheel
@@ -71,7 +73,10 @@ operates on the side of caution:
 
 Caution is entered when `inUse` and either `vehicleSignalsCanCaution()` is true or **speed is not valid**
 (even if no bridge has been seen yet, e.g. a Tesla with a dead bridge and a connected phone, or an
-ACC-only build without a bridge). Missing speed is never treated as "parked".
+ACC-only build without a bridge). Missing speed is never treated as "parked". If the bridge last
+reported driving / not in P and then the link drops or CAN goes all-zero, the motion latch keeps the
+vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with protective min-ride lift
+instead of selecting OFF; only a fresh awake parked report (speed ≤0.2 m/s, gear P) clears the latch.
 
 CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
 CANREPORT with an advancing seq, manifold rejects reports older than 1 s or with a frozen seq, and only
@@ -100,8 +105,8 @@ is paused while caution is active.
   classified `leak`, noted (`HEIGHTHOLD: leak/sag noted ...`), and filled back to target while ON.
 - **Min-ride hard floor:** any corner below its calibrated min ride − 1 % is filled immediately (raw
   reading, no filter/cooldown), while ON. The goal is `max(preset ± twist, minRide + 1 %, height + 0.5 %)`
-  and is marked `onlyAirUp`, so the min-ride path can never vent even when the preset or a ground twist
-  puts the normal target below the floor.
+  and is marked `onlyAirUp` + `GoalSource::Protective`, so the min-ride path can never vent and the fill
+  survives CAUTION (it is cancelled OFF).
 - **Above target:** height is the control variable — any corner above target by more than the deadband
   is vented back to target, whether the excess height came from thermal expansion, unloading or
   anything else. Pressure rising without a height change causes no vent and no fill.
@@ -162,14 +167,18 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Integration points
 
-- `Wheel::initPressureGoalAuto()` / `cancelAutoGoalIfActive()`: automatic goals never overwrite a running
-  goal routine; explicit user goals cancel/queue behind it. OFF/CAUTION cancels automatic goals (valve
-  routine exits, closes valves, skips final recheck) and `onlyAirUp` goals are enforced in the wheel.
+- `Wheel` goal provenance (`GoalSource::User / Auto / Protective`): every automatic caller (height hold,
+  legacy `maintainPressure()`, sensorless leveling, deferred `riseOnStart`) is marked automatic and is
+  refused while a routine is already running (never preempts an explicit user goal). OFF cancels all
+  automatic goals including protective fills; CAUTION cancels automatic hold/legacy goals but keeps a
+  running protective min-ride fill; pending automatic goals are discarded. Explicit user goals may cancel
+  and queue behind an active routine.
 - `loadProfileAirUp()`: cancels an automatic hold goal, records the active profile (before any preset
   command height hold targets the configured **base profile**, not implicitly profile 0), and applies
-  the accepted twist to height-mode goals.
+  the accepted twist to height-mode goals. `loadProfileAirUpAuto()` is the cancellable automatic variant.
 - Cold-boot `riseOnStart` is deferred (`requestRiseOnStart()` / `riseOnStartLoop()`): it loads the preset
-  only after 1.5 s of stable vehicle-in-use with no CAN caution, so it cannot air down while OFF.
+  automatically (`loadProfileAirUpAuto`) only after 1.5 s of stable vehicle-in-use with **fresh valid
+  bridge speed evidence** and no CAN caution, so it cannot air down while OFF or on missing/untrusted data.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
   caution.
 - `Compressor`: automatic compressor requires `isVehicleOn() && isVehicleInUse()`; `isVehicleOn()` is

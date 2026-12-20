@@ -72,13 +72,13 @@ void heightHoldSetup()
     s_lastState = 0xFF;
 }
 
-void heightHoldCancelAutoGoals()
+void heightHoldCancelAutoGoals(bool keepProtective)
 {
     for (int i = 0; i < HH_CORNERS; i++)
     {
         Wheel *w = getWheel(i);
         if (w)
-            w->cancelAutoGoalIfActive();
+            w->cancelAutoGoalIfActive(keepProtective);
     }
 }
 
@@ -133,11 +133,17 @@ void heightHoldLoop()
     const bool twistValid = s_logic.twistValid();
     hhUnlock();
 
-    // OFF / CAUTION: cancel any automatic goal routine still running; min-ride fills below will
-    // start only after the wheels are idle and are marked onlyAirUp.
-    const bool autoAllowed = in.enabled && in.inUse && out.state != HH_OFF && out.state != HH_CAUTION;
-    if (!autoAllowed)
-        heightHoldCancelAutoGoals();
+    // Automatic goal cancellation policy:
+    //  - vehicle OFF: cancel every automatic goal (including protective min-ride fills).
+    //  - height hold CAUTION: cancel automatic hold/legacy goals but KEEP a running protective
+    //    min-ride air-up fill (never cancelled merely because CAUTION persists).
+    //  - pressure mode (height hold disabled): cancel legacy automatic goals on CAN caution.
+    if (!in.inUse)
+        heightHoldCancelAutoGoals(false);
+    else if (in.enabled && out.state == HH_CAUTION)
+        heightHoldCancelAutoGoals(true);
+    else if (!in.enabled && vehicleSignalsCanCaution())
+        heightHoldCancelAutoGoals(false);
 
     // Log leak/sag notes and state changes (never spam per tick).
     for (int i = 0; i < HH_CORNERS; i++)
@@ -172,8 +178,12 @@ void heightHoldLoop()
         Wheel *w = getWheel(i);
         if (!w)
             continue;
-        // Automatic goals never overwrite a running goal; explicit user goals do (via queueing).
-        if (w->initPressureGoalAuto(out.goal[i], out.onlyAirUp[i]))
+        // Min-ride fills are protective automatic air-up goals (kept through CAUTION, cancelled OFF);
+        // every other height-hold request is an ordinary cancellable automatic goal.
+        const bool started = (out.reason[i] == HH_REASON_MIN_RIDE)
+                                 ? w->initPressureGoalProtected(out.goal[i])
+                                 : w->initPressureGoalAuto(out.goal[i], out.onlyAirUp[i]);
+        if (started)
         {
             Serial.printf("HEIGHTHOLD: %s -> %d%% (%s%s, h=%.1f)\n", hhWheelName(i), out.goal[i],
                           hhReasonName(out.reason[i]), out.onlyAirUp[i] ? ", air-up only" : "", in.height[i]);
