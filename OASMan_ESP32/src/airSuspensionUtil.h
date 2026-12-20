@@ -39,6 +39,11 @@ void ebrakeWireLoop();
 bool isEBrakeOn();
 void notifyKeepAlive();
 bool isVehicleOn();
+// Vehicle ON for automatic air-up / hold decisions: phone app connected OR gear not P OR speed > 0
+// (CAN bridge), or the accessory wire on ACC builds. Never the CAN-bridge awake flag alone.
+bool isVehicleInUse();
+// Profile index of the last loadProfileAirUp() call (the active height/pressure preset).
+byte getActiveProfileIndex();
 bool isVehicleParked(bool dontTrustEBrakeAlone = false, bool requireBothAccAndEbrake_or_GPS = false);
 bool isKeepAliveTimerExpired();
 namespace PressureSensorCalibration

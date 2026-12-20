@@ -600,12 +600,18 @@ void Wheel::goalRoutine() {
 }
 
 void Wheel::maintainPressure() {
-    #if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON 
-    if (!isVehicleOn())
+    // Automatic air-up only while the vehicle is in use (phone app connected, gear not P / speed > 0
+    // via the CAN bridge, or the accessory wire on ACC builds). Never while parked unattended.
+    if (!isVehicleInUse())
     {
         return;
     }
-    #endif
+    // Height-sensor mode automatic leveling/leak/load handling lives in the height-hold controller
+    // (src/heightHold.cpp); this legacy routine only handles pressure mode.
+    if (getheightSensorMode())
+    {
+        return;
+    }
 
     // Maintain Pressure code
     if (getmaintainPressure())

@@ -173,10 +173,13 @@ void Compressor::loop()
         return;
     }
 
-    // if vehicle is off disable compressor
-    if (!isVehicleOn())
+    // Automatic compressor operation requires the vehicle to be on AND in use: the phone app
+    // connected, gear not P / speed > 0 (CAN bridge), or the accessory wire. A parked, awake car
+    // with nobody in it must not run the compressor (battery drain).
+    if (!isVehicleOn() || !isVehicleInUse())
     {
-        this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
+        if (!isVehicleOn())
+            this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
         this->s_trigger.close();
         return;
     }

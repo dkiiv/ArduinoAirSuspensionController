@@ -1,6 +1,7 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
+#include "heightHold.h"
 
 #pragma region variables
 
@@ -282,18 +283,31 @@ static void initPressureGoalWithStretch(byte wheelNum, int goal)
     }
 }
 
+byte activeProfileIndex = 0;
+byte getActiveProfileIndex()
+{
+    return activeProfileIndex;
+}
+
 void loadProfileAirUp(int profileIndex)
 {
-    if (profileIndex > MAX_PROFILE_COUNT)
+    if (profileIndex >= MAX_PROFILE_COUNT)
     {
         return;
     }
+    activeProfileIndex = profileIndex;
     // load profile then air up
     ProfileRaw p = readProfile(profileIndex);
-    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, p.pressure[WHEEL_FRONT_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, p.pressure[WHEEL_REAR_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, p.pressure[WHEEL_FRONT_DRIVER]);
-    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, p.pressure[WHEEL_REAR_DRIVER]);
+    int goals[4] = {p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER],
+                    p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]};
+    // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
+    // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
+    if (getheightSensorMode() && heightHoldEnabled())
+        heightHoldAdjustPresetGoals(goals);
+    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER]);
+    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER]);
+    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER]);
+    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER]);
 }
 
 void airOutWithSafetyCheck()
@@ -321,6 +335,29 @@ unsigned long lastTimeLive = 0;
 bool isVehicleOn()
 {
     return vehicleOn;
+}
+
+// Vehicle ON for automatic air-up / hold / compressor decisions (stricter than isVehicleOn()):
+// the phone app is connected (CAN-bridge client role excluded from the count), or with a CAN bridge
+// the car is not in Park / is moving, or on accessory-wire builds the ACC wire is on.
+// A parked, awake car with nobody in it and no phone app is NOT "in use".
+bool isVehicleInUse()
+{
+    if (getBLEConnectedClientCount() > 0)
+        return true;
+    VehicleSignals v;
+    if (vehicleSignalsBridgeConnected() && vehicleSignalsGet(v))
+    {
+        if (v.gearValid && v.gear != CAN_GEAR_P)
+            return true;
+        if (v.speedValid && v.speedMs > 0.2f)
+            return true;
+    }
+#if !BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
+    return isVehicleOn(); // accessory wire builds
+#else
+    return false;
+#endif
 }
 
 bool isKeepAliveTimerExpired()

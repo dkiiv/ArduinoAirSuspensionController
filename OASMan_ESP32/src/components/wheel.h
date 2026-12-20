@@ -79,6 +79,8 @@ public:
     void readInputs();
     float readLevelSensorRaw();
     float getSelectedInputValue();
+    float getPressureValue() const { return this->pressureValue; }
+    float getLevelValue() const { return this->levelValue; }
     bool isActive();
     Solenoid *getInSolenoid();
     Solenoid *getOutSolenoid();
@@ -91,4 +93,5 @@ void setupWheelLockSem();
 
 extern Manifold *getManifold(); // defined in airSuspensionUtil.h
 extern bool isVehicleOn();      // defined in airSuspensionUtil.h
+extern bool isVehicleInUse();   // defined in airSuspensionUtil.h
 #endif

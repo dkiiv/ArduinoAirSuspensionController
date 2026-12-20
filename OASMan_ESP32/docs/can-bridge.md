@@ -63,9 +63,15 @@ Now, in `accessoryWireLoop()` (`airSuspensionUtil.cpp`):
 - **No bridge** (bench, phone-only builds, or bridge link lost) → legacy behaviour: authenticated BLE client
   count > 0.
 
-Everything that already keys off `isVehicleOn()` (wheel maintain routines, compressor permit, status
-`ACC_STATUS_ON`, etc.) follows the car without further changes. The decoded speed / gear / steering values
-are cached in `vehicleSignals` (thread-safe snapshot) for control logic on top of this branch.
+Everything that already keys off `isVehicleOn()` (wheel maintain routines, status `ACC_STATUS_ON`, etc.)
+follows the car without further changes. The decoded speed / gear / steering values are cached in
+`vehicleSignals` (thread-safe snapshot) for control logic on top of this branch.
+
+For **automatic air movement / compressor** the firmware uses the stricter `isVehicleInUse()`:
+phone app connected (`getBLEConnectedClientCount() > 0`) **OR** gear != P (bridge) **OR** speed > 0.2 m/s
+(bridge) **OR** ACC wire (accessory builds). A parked, CAN-awake car with nobody in it and no phone app
+is not "in use": the height-hold controller (`docs/height-hold.md`) and the compressor do nothing while
+OFF (leaks are noted only) and resume when ON. Legacy pressure-mode `maintainPressure()` uses the same gate.
 
 ## Diagnostics
 

@@ -2,6 +2,7 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "aiPressureUtil.h"
+#include "../heightHold.h"
 
 bool bp32ServiceStarted = false;
 
@@ -100,6 +101,19 @@ void task_wheel(void *parameters)
     }
 }
 
+// Height-hold controller (height-sensor mode + maintain pressure): holds preset plane, accepts
+// ground twist, detects loads/leaks, min-ride floor while ON, never actuates while OFF.
+void task_heightHold(void *parameters)
+{
+    (void)parameters;
+    heightHoldSetup();
+    for (;;)
+    {
+        heightHoldLoop();
+        delay(200);
+    }
+}
+
 void task_trainAI(void *parameters)
 {
     trainOffsetModels(); // boot: refit all 4 from stored samples
@@ -174,6 +188,15 @@ void setup_tasks()
         task_bp32_controller,
         "BP32 Task",
         512 * 5,
+        NULL,
+        1000,
+        NULL);
+
+    // Height-hold controller task (height-sensor mode automatic leveling)
+    xTaskCreate(
+        task_heightHold,
+        "Height Hold",
+        512 * 4,
         NULL,
         1000,
         NULL);
