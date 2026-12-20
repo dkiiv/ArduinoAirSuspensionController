@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "can_bus.c"
+        "ble_bridge.c"
+        "signal_decode.c"
+        "tesla_model3_profile.c"
+        "vehicle_state.c"
+    INCLUDE_DIRS
+        "."
+        "../../ESP32_SHARED_LIBS/src"
+    REQUIRES
+        driver
+        esp_timer
+        nvs_flash
+        bt
+)

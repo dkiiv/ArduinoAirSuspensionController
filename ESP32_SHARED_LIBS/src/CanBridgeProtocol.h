@@ -1,0 +1,149 @@
+#pragma once
+
+// Wire contract between the ESP32-DualCAN CAN bridge (DualCAN_ESP32/) and the OASMan manifold.
+// Pure C (no Arduino / ESP-IDF dependencies) so both firmwares include the same definition.
+//
+// Every packet is a BTOasPacket (104 bytes): cmd u16 LE at byte 0, sender byte 2, recipient byte 3,
+// args[100] at byte 4. See ESP32_SHARED_LIBS/src/BTOas.h.
+//
+// Security/role: the bridge authenticates on the manifold's existing REST characteristic with the same
+// passkey as the phone app, but sets a role byte in the (otherwise zero) tail of the AuthPacket. The
+// manifold then knows this connection is the CAN bridge and does not count it as a phone/UI client.
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CAN_BRIDGE_BTOAS_SIZE 104
+#define CAN_BRIDGE_CMD_AUTH 22    // BTOasIdentifier::AUTHPACKET
+#define CAN_BRIDGE_CMD_REPORT 40  // BTOasIdentifier::CANREPORT (added)
+
+// AuthPacket args: args32()[0] = passkey (bytes 4..7), args32()[1] = AuthResult (bytes 8..11).
+// args[8] (packet byte 12) is zero for every existing UI client; the bridge sets it to its role.
+#define CAN_BRIDGE_ROLE_OFFSET_IN_ARGS 8
+#define CAN_BRIDGE_ROLE_UI 0
+#define CAN_BRIDGE_ROLE_CAN_BRIDGE 1
+
+// CANREPORT (cmd 40) args[] layout. All multi-byte fields are little-endian.
+#define CAN_REPORT_VERSION 1
+
+enum
+{
+    CAN_REPORT_FLAG_AWAKE = 1u << 0,       // live CAN traffic within the bridge's awake timeout
+    CAN_REPORT_FLAG_SPEED_VALID = 1u << 1, // speed_ms10 is a fresh, plausible value
+    CAN_REPORT_FLAG_GEAR_VALID = 1u << 2,  // gear is a fresh, valid selector position
+    CAN_REPORT_FLAG_STEER_VALID = 1u << 3, // steer_deg10 is fresh, plausible and the sensor says VALID
+    CAN_REPORT_FLAG_BUS0_ALIVE = 1u << 4,  // frames on CAN0 within the alive timeout
+    CAN_REPORT_FLAG_BUS1_ALIVE = 1u << 5,  // frames on CAN1 within the alive timeout
+};
+
+// Gear published in CAN_REPORT_OFF_GEAR: the DBC DI_gear encoding (1=P 2=R 3=N 4=D), 0 = unknown.
+enum
+{
+    CAN_GEAR_UNKNOWN = 0,
+    CAN_GEAR_P = 1,
+    CAN_GEAR_R = 2,
+    CAN_GEAR_N = 3,
+    CAN_GEAR_D = 4,
+};
+
+#define CAN_REPORT_OFF_VERSION 0
+#define CAN_REPORT_OFF_FLAGS 1
+#define CAN_REPORT_OFF_GEAR 2
+#define CAN_REPORT_OFF_RESERVED 3
+#define CAN_REPORT_OFF_SPEED_MS10 4   // u16 LE, 0.01 m/s
+#define CAN_REPORT_OFF_STEER_DEG10 6  // i16 LE, 0.1 deg (positive = DBC SCCM_steeringAngle sign)
+#define CAN_REPORT_OFF_SEQ 8          // u32 LE, bridge uptime ms when the report was built
+#define CAN_REPORT_OFF_UPTIME_MS 12   // u32 LE
+
+typedef struct
+{
+    uint8_t version;
+    uint8_t flags;
+    uint8_t gear;
+    uint16_t speed_ms10;
+    int16_t steer_deg10;
+    uint32_t seq;
+    uint32_t uptime_ms;
+} can_bridge_report_t;
+
+static inline uint16_t can_bridge_get_le16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static inline void can_bridge_put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static inline uint32_t can_bridge_get_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void can_bridge_put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+// Build the bridge's AuthPacket: passkey + AUTHRESULT_WAITING + role byte.
+static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], uint32_t passkey)
+{
+    memset(pkt, 0, CAN_BRIDGE_BTOAS_SIZE);
+    can_bridge_put_le16(pkt, CAN_BRIDGE_CMD_AUTH);
+    uint8_t *args = pkt + 4;
+    can_bridge_put_le32(args + 0, passkey);
+    can_bridge_put_le32(args + 4, 0); // AUTHRESULT_WAITING
+    args[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS] = CAN_BRIDGE_ROLE_CAN_BRIDGE;
+}
+
+// Classify a REST-characteristic notification / write payload:
+// 0 = not an auth response, 1 = success, 2 = fail, 3 = update-key, -1 = waiting (request echo).
+static inline int can_bridge_auth_result(const uint8_t *pkt, size_t len)
+{
+    if (len < 12 || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_AUTH)
+        return 0;
+    const uint32_t r = can_bridge_get_le32(pkt + 4 + 4);
+    if (r == 0)
+        return -1;
+    if (r == 1)
+        return 1;
+    if (r == 2)
+        return 2;
+    return 3;
+}
+
+static inline void can_bridge_encode_report(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], const can_bridge_report_t *r)
+{
+    memset(pkt, 0, CAN_BRIDGE_BTOAS_SIZE);
+    can_bridge_put_le16(pkt, CAN_BRIDGE_CMD_REPORT);
+    uint8_t *a = pkt + 4;
+    a[CAN_REPORT_OFF_VERSION] = r->version;
+    a[CAN_REPORT_OFF_FLAGS] = r->flags;
+    a[CAN_REPORT_OFF_GEAR] = r->gear;
+    can_bridge_put_le16(a + CAN_REPORT_OFF_SPEED_MS10, r->speed_ms10);
+    can_bridge_put_le16(a + CAN_REPORT_OFF_STEER_DEG10, (uint16_t)r->steer_deg10);
+    can_bridge_put_le32(a + CAN_REPORT_OFF_SEQ, r->seq);
+    can_bridge_put_le32(a + CAN_REPORT_OFF_UPTIME_MS, r->uptime_ms);
+}
+
+// 1 if this is a valid CANREPORT packet, 0 otherwise.
+static inline int can_bridge_decode_report(const uint8_t *pkt, size_t len, can_bridge_report_t *r)
+{
+    if (len < CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_REPORT)
+        return 0;
+    const uint8_t *a = pkt + 4;
+    r->version = a[CAN_REPORT_OFF_VERSION];
+    r->flags = a[CAN_REPORT_OFF_FLAGS];
+    r->gear = a[CAN_REPORT_OFF_GEAR];
+    r->speed_ms10 = can_bridge_get_le16(a + CAN_REPORT_OFF_SPEED_MS10);
+    r->steer_deg10 = (int16_t)can_bridge_get_le16(a + CAN_REPORT_OFF_STEER_DEG10);
+    r->seq = can_bridge_get_le32(a + CAN_REPORT_OFF_SEQ);
+    r->uptime_ms = can_bridge_get_le32(a + CAN_REPORT_OFF_UPTIME_MS);
+    return r->version == CAN_REPORT_VERSION;
+}

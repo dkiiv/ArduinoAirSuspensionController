@@ -1,5 +1,6 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
+#include "vehicleSignals.h"
 
 #pragma region variables
 
@@ -359,7 +360,16 @@ void accessoryWireLoop()
 {
     bool previousVehicleOn = vehicleOn;
 #if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
-    sampleReading(vehicleOn, getBLEConnectedClientCount() > 0, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
+    // Bridge connected: the car's own CAN state (awake / sleep) is the vehicle-on signal. No bridge
+    // (bench / phone-only builds): legacy behaviour, an authenticated BLE phone/UI client = vehicle on.
+    {
+        bool vehicleOnSource;
+        if (vehicleSignalsBridgeConnected())
+            vehicleOnSource = vehicleSignalsAwake();
+        else
+            vehicleOnSource = getBLEConnectedClientCount() > 0;
+        sampleReading(vehicleOn, vehicleOnSource, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
+    }
 #else
     sampleReading(vehicleOn, accessoryWire->digitalRead() == HIGH, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
 #endif

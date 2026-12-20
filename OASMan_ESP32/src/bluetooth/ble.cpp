@@ -1,4 +1,6 @@
 #include "ble.h"
+#include <CanBridgeProtocol.h>
+#include "../vehicleSignals.h"
 
 #define ble2_new
 #ifdef ble2_new
@@ -111,13 +113,24 @@ static uint8_t rest_characteristic_data[BTOAS_PACKET_SIZE];
 static uint8_t valve_control_characteristic_data[4]; // 32-bit value
 
 std::set<hci_con_handle_t> authedClients;
+std::set<hci_con_handle_t> canBridgeClients; // authenticated with the CAN-bridge role: not phone/UI clients
 bool isAuthed(hci_con_handle_t conn_id)
 {
     return std::find(authedClients.begin(), authedClients.end(), conn_id) != authedClients.end();
 }
+bool isCanBridge(hci_con_handle_t conn_id)
+{
+    return std::find(canBridgeClients.begin(), canBridgeClients.end(), conn_id) != canBridgeClients.end();
+}
 void addAuthed(hci_con_handle_t conn_id)
 {
     authedClients.insert(conn_id);
+}
+void addCanBridge(hci_con_handle_t conn_id)
+{
+    canBridgeClients.insert(conn_id);
+    vehicleSignalsSetBridgeConnected(true);
+    Serial.printf("CAN bridge authenticated on handle %i (excluded from BLE client count)\n", conn_id);
 }
 
 __attribute__((noinline))   // This is to prevent LTO from trying to inline this function and realizing that authedClients is never called from the same thread (explained below) and defaulting it to constant 0.
@@ -125,7 +138,8 @@ __attribute__((noinline))   // This is to prevent LTO from trying to inline this
                             // The reason this exists is because this is technically not a thread safe usage, but the risk is very low on the .size() call (no crash risk, just plus or minus 1 of the actual value in an edge case, and it's only compared to 0 in a sample of 5 so it is basically zero risk when used in that case).
 int getBLEConnectedClientCount()
 {
-    return authedClients.size();
+    const int n = (int)authedClients.size() - (int)canBridgeClients.size(); // the CAN bridge is not a phone/UI client
+    return n > 0 ? n : 0;
 }
 
 // code for checking if a client auth times out
@@ -184,6 +198,14 @@ void removeAuthed(hci_con_handle_t conn_id)
         log_i("Removing auth from client: %i", conn_id);
         authedClients.erase(index);
         index = std::find(authedClients.begin(), authedClients.end(), conn_id);
+    }
+
+    if (isCanBridge(conn_id))
+    {
+        canBridgeClients.erase(conn_id);
+        vehicleSignalsSetBridgeConnected(!canBridgeClients.empty());
+        vehicleSignalsOnBridgeDisconnect(millis());
+        Serial.printf("CAN bridge disconnected (handle %i)\n", conn_id);
     }
 
     // now remove it from the security check part
@@ -279,7 +301,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
         const uint16_t copyLen =
             buffer_size < BTOAS_PACKET_SIZE ? buffer_size : BTOAS_PACKET_SIZE;
         memcpy(&rxRestPacket, buffer, copyLen);
-        rxRestPacket.dump();
+        if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
+            rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
         if (isAuthed(con_handle))
         {
             runReceivedPacket(con_handle, &rxRestPacket);
@@ -296,6 +319,10 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 {
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
                     addAuthed(con_handle);
+                    if (rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i == CAN_BRIDGE_ROLE_CAN_BRIDGE)
+                    {
+                        addCanBridge(con_handle);
+                    }
                 }
                 else
                 {
@@ -648,6 +675,8 @@ void ble_notify()
 
         for (hci_con_handle_t handle : authedClients)
         {
+            if (isCanBridge(handle))
+                continue; // the bridge only consumes REST (auth + CANREPORT); no 4 Hz status stream to it
             att_server_notify_SAFE(handle, status_characteristic_value_handle, status_characteristic_data, BTOAS_PACKET_SIZE);
             delay(10); // need a delay here or it only sends it to 1 client
         }
@@ -921,6 +950,16 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
                 setheightCalMinRide(i, getWheel(i)->getSelectedInputValue());
                 break;
             }
+        }
+        break;
+    }
+    case BTOasIdentifier::CANREPORT:
+    {
+        if (isCanBridge(con_handle))
+        {
+            can_bridge_report_t r;
+            if (can_bridge_decode_report((const uint8_t *)packet, BTOAS_PACKET_SIZE, &r))
+                vehicleSignalsOnReport(r, millis());
         }
         break;
     }

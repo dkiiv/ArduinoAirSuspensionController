@@ -35,7 +35,8 @@ enum BTOasIdentifier
     UPDATESTATUSREQUEST = 36,
     RFCOMMAND = 37,
     AUXILLARYOUTPUTCONTROL = 38,
-    CALIBRATEHEIGHTSENSORS = 39
+    CALIBRATEHEIGHTSENSORS = 39,
+    CANREPORT = 40 // vehicle signals from the ESP32-DualCAN CAN bridge (CanBridgeProtocol.h)
 };
 
 enum StatusPacketBittset
