@@ -44,7 +44,8 @@ esp_err_t can_bus_init(can_bus_t *b, int bus_id, gpio_num_t tx_pin, gpio_num_t r
         gpio_set_level(stb_pin, 0);
     }
 
-    twai_general_config_t gcfg = TWAI_GENERAL_CONFIG_DEFAULT_V2(bus_id, tx_pin, rx_pin, TWAI_MODE_NORMAL);
+    // Listen-only: never ACKs or transmits a dominant bit on the bus (strict read-only).
+    twai_general_config_t gcfg = TWAI_GENERAL_CONFIG_DEFAULT_V2(bus_id, tx_pin, rx_pin, TWAI_MODE_LISTEN_ONLY);
     gcfg.tx_queue_len = 8;
     gcfg.rx_queue_len = 64; // absorb bursts while the main loop is busy
     twai_timing_config_t tcfg = timing_for(kbps);

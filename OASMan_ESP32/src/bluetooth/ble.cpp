@@ -204,7 +204,8 @@ void removeAuthed(hci_con_handle_t conn_id)
     {
         canBridgeClients.erase(conn_id);
         vehicleSignalsSetBridgeConnected(!canBridgeClients.empty());
-        vehicleSignalsOnBridgeDisconnect(millis());
+        if (canBridgeClients.empty())
+            vehicleSignalsOnBridgeDisconnect(millis());
         Serial.printf("CAN bridge disconnected (handle %i)\n", conn_id);
     }
 
@@ -294,13 +295,16 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             return 0;
         }
 
-        // Zero-fill before parsing: clients may write fewer than BTOAS_PACKET_SIZE
-        // bytes; unset args (especially setValues) must not read stack garbage.
+        // All BTOas packets are fixed 104 bytes. Require the exact ATT write length: a short write
+        // must not be zero-padded and parsed as a complete packet (truncated CANREPORT/auth).
+        if (buffer_size != BTOAS_PACKET_SIZE)
+        {
+            log_i("REST write rejected: length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
+            return 0;
+        }
         static BTOasPacket rxRestPacket;
         memset(&rxRestPacket, 0, sizeof(rxRestPacket));
-        const uint16_t copyLen =
-            buffer_size < BTOAS_PACKET_SIZE ? buffer_size : BTOAS_PACKET_SIZE;
-        memcpy(&rxRestPacket, buffer, copyLen);
+        memcpy(&rxRestPacket, buffer, BTOAS_PACKET_SIZE);
         if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
             rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
         if (isAuthed(con_handle))
@@ -317,11 +321,29 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 // AUTH REQUEST
                 if (ap->getBlePasskey() == getblePasskey())
                 {
-                    ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
-                    addAuthed(con_handle);
-                    if (rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i == CAN_BRIDGE_ROLE_CAN_BRIDGE)
+                    const bool wantsBridge =
+                        rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i == CAN_BRIDGE_ROLE_CAN_BRIDGE;
+                    uint32_t bridgeKey = 0;
                     {
-                        addCanBridge(con_handle);
+                        const unsigned char *a = &rxRestPacket.args[CAN_BRIDGE_KEY_OFFSET_IN_ARGS];
+                        bridgeKey = (uint32_t)a[0] | ((uint32_t)a[1] << 8) | ((uint32_t)a[2] << 16) |
+                                    ((uint32_t)a[3] << 24);
+                    }
+                    if (wantsBridge && (bridgeKey != (uint32_t)CAN_BRIDGE_AUTH_KEY || !canBridgeClients.empty()))
+                    {
+                        // Bridge role requires the dedicated bridge key (separate from the UI passkey)
+                        // and is single-client: a UI client or second bridge cannot self-assert it.
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
+                        Serial.println("CAN bridge auth rejected: key mismatch or bridge already connected");
+                    }
+                    else
+                    {
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
+                        addAuthed(con_handle);
+                        if (wantsBridge)
+                        {
+                            addCanBridge(con_handle);
+                        }
                     }
                 }
                 else
@@ -959,7 +981,23 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         {
             can_bridge_report_t r;
             if (can_bridge_decode_report((const uint8_t *)packet, BTOAS_PACKET_SIZE, &r))
+            {
                 vehicleSignalsOnReport(r, millis());
+                static uint32_t s_lastVehLogMs = 0;
+                const uint32_t now = millis();
+                if ((uint32_t)(now - s_lastVehLogMs) >= 1000u)
+                {
+                    s_lastVehLogMs = now;
+                    VehicleSignals v = {};
+                    const bool fresh = vehicleSignalsGet(v);
+                    Serial.printf("VEH fresh=%d bridge=%d caution=%d awake=%d bus0=%d bus1=%d spd=%.2f%s gear=%u%s steer=%.1f%s age=%lu\n",
+                                  fresh ? 1 : 0, vehicleSignalsBridgeConnected() ? 1 : 0,
+                                  vehicleSignalsCanCaution() ? 1 : 0, v.awake ? 1 : 0, v.bus0Alive ? 1 : 0,
+                                  v.bus1Alive ? 1 : 0, (double)v.speedMs, v.speedValid ? "" : "(invalid)", v.gear,
+                                  v.gearValid ? "" : "(invalid)", (double)v.steerDeg,
+                                  v.steerValid ? "" : "(invalid)", (unsigned long)v.ageMs);
+                }
+            }
         }
         break;
     }

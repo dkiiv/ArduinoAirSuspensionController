@@ -36,7 +36,7 @@ typedef struct
 
     // VAL_ value table (raw + text) for this signal, e.g. the gear P/R/N/D table
     uint8_t val_count;
-    uint32_t val_raw[DBC_VAL_MAX];
+    uint64_t val_raw[DBC_VAL_MAX];
     char val_text[DBC_VAL_MAX][DBC_VAL_TEXT_MAX];
 } dbc_signal_t;
 

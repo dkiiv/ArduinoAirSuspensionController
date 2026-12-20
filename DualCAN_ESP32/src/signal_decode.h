@@ -30,6 +30,9 @@ bool signal_bit_extract(const uint8_t *data, uint8_t dlc, uint8_t start_bit, uin
                         uint64_t *raw_out);
 
 // Decode one signal. Returns false for dlc too small, SNA raw values, or a value outside [min_phys, max_phys].
+// raw_out (optional) receives the raw extracted value before scaling.
+bool signal_decode_ex(const signal_def_t *def, const uint8_t *data, uint8_t dlc, double *phys_out,
+                      uint64_t *raw_out);
 bool signal_decode(const signal_def_t *def, const uint8_t *data, uint8_t dlc, double *phys_out);
 
 // Raw -> engineering units (sign extension, scale, offset).

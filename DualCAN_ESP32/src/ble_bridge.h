@@ -8,7 +8,7 @@
 
 #include "CanBridgeProtocol.h"
 
-void ble_bridge_init(uint32_t passkey);
+void ble_bridge_init(uint32_t passkey, uint32_t bridge_key, const char *expected_name);
 
 // Call often (e.g. every 10 ms). Pass a report every 100 ms; ble_bridge_tick decides whether it can be sent.
 void ble_bridge_tick(uint32_t now_ms, const can_bridge_report_t *report);

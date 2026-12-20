@@ -118,7 +118,7 @@ static bool parse_gear_map(const char *val, car_profile_t *p)
         char *r = trim(tok);
         char *g = trim(colon + 1);
         char *end = NULL;
-        unsigned long raw = strtoul(r, &end, 0);
+        unsigned long long raw = strtoull(r, &end, 0);
         if (end == r || !g || !*g)
             return false;
         uint8_t code = 0;
@@ -141,7 +141,7 @@ static bool parse_gear_map(const char *val, car_profile_t *p)
         }
         if (p->gear_count < CP_MAX_GEAR)
         {
-            p->gear_raw[p->gear_count] = (uint32_t)raw;
+            p->gear_raw[p->gear_count] = (uint64_t)raw;
             p->gear_code[p->gear_count] = code;
             p->gear_count++;
         }
@@ -157,6 +157,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     p->idx_speed = p->idx_gear = p->idx_steer = p->idx_steer_validity = p->idx_steer_status = -1;
     p->bitrate_kbps = 500;
     p->speed_to_ms = 1.0f / 3.6f;
+    p->bridge_key = CAN_BRIDGE_AUTH_KEY;
     p->steer_validity_ok = 1;
     p->steer_status_ok = 0;
 
@@ -278,6 +279,15 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         else if (strcmp(k, "steer_ratio") == 0)
         {
             p->steer_ratio = (float)atof(v);
+        }
+        else if (strcmp(k, "bridge_key") == 0)
+        {
+            p->bridge_key = (uint32_t)strtoul(v, NULL, 0);
+        }
+        else if (strcmp(k, "ble_name") == 0)
+        {
+            strncpy(p->ble_name, v, sizeof(p->ble_name) - 1);
+            p->ble_name[sizeof(p->ble_name) - 1] = '\0';
         }
     }
     fclose(f);
@@ -418,15 +428,27 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     return true;
 }
 
+uint8_t car_profile_gear_raw(const car_profile_t *p, uint64_t raw)
+{
+    if (!p || !p->valid)
+        return 0;
+    for (int i = 0; i < p->gear_count; i++)
+    {
+        if (p->gear_raw[i] == raw)
+            return p->gear_code[i];
+    }
+    return 0;
+}
+
 uint8_t car_profile_gear(const car_profile_t *p, double decoded_gear)
 {
     if (!p || !p->valid)
         return 0;
-    const long long v = llround(decoded_gear);
-    for (int i = 0; i < p->gear_count; i++)
-    {
-        if ((long long)p->gear_raw[i] == v)
-            return p->gear_code[i];
-    }
-    return 0;
+    // Convenience path for callers that only have the physical value: invert scale/offset back to
+    // the raw selector value. The bridge's report path uses car_profile_gear_raw() directly.
+    const signal_def_t *d = &p->defs[CP_GEAR];
+    if (d->msg_id == 0xFFFFFFFFu)
+        return 0;
+    const double raw_d = d->scale != 0.0 ? (decoded_gear - d->offset) / d->scale : decoded_gear;
+    return car_profile_gear_raw(p, (uint64_t)llround(raw_d));
 }

@@ -96,9 +96,8 @@ void setup()
     {
         if (getriseOnStart() == true)
         {
-            // TODO: make base profile work (look in other spots in app for this)
-            // readProfile(getbaseProfile());// TODO: add functionality for this in the controller
-            loadProfileAirUp(RIDE_HEIGHT_PRESET_NUMBER);
+            // Deferred until stable vehicle-in-use / healthy CAN (never airs down while OFF).
+            requestRiseOnStart();
         }
     }
 #endif
@@ -113,6 +112,7 @@ void setup()
 void loop()
 {
     accessoryWireLoop();
+    riseOnStartLoop();
     ebrakeWireLoop();
     if (getinternalReboot() == true)
     {

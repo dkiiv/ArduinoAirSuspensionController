@@ -45,11 +45,14 @@ enum HhReason : uint8_t
 static constexpr float HH_DEADBAND_PARKED = 2.5f;    // % height error ignored while parked
 static constexpr float HH_DEADBAND_DRIVE = 4.0f;     // % filtered height error ignored while driving
 static constexpr float HH_DEADBAND_PRESET = 2.0f;    // % deadband right after a user preset change
-static constexpr float HH_TWIST_ACCEPT = 2.5f;       // % pure-twist residual that counts as ground twist
+static constexpr float HH_TWIST_MIN_ABS = 2.0f;      // % minimum |twist| to accept a spot twist
+static constexpr float HH_TWIST_RESID_MAX = 1.5f;    // % max residual (after plane+twist) to accept a twist
 static constexpr float HH_LOAD_PRESSURE_RISE = 1.2f; // psi rise vs reference that marks a load
 static constexpr float HH_LEAK_PRESSURE_MARGIN = 1.0f; // psi "not rising" margin for leak detection
 static constexpr float HH_LEAK_DROP = 4.0f;          // % height drop while off that marks a leak/sag
 static constexpr float HH_MIN_RIDE_MARGIN = 1.0f;    // % below calibrated min ride = urgent fill
+static constexpr float HH_OFF_REBASE_STABLE = 0.4f;  // % height change/stability band for OFF rebase
+static constexpr uint32_t HH_OFF_REBASE_MS = 4000;   // stable load baseline refresh while off
 static constexpr uint32_t HH_STOP_SETTLE_MS = 2500;  // speed < stop for this long = parked
 static constexpr uint32_t HH_ADOPT_SETTLE_MS = 1500; // wait after parking/wake before measuring twist
 static constexpr uint32_t HH_STABLE_MS = 1500;       // near target this long = re-baseline references
@@ -82,6 +85,7 @@ struct HeightHoldOutputs
 {
     uint8_t state; // HhState
     bool want[HH_CORNERS];
+    bool onlyAirUp[HH_CORNERS]; // true = goal may only add air (never vent); always true for min-ride fills
     int goal[HH_CORNERS]; // target height % for initPressureGoal
     uint8_t reason[HH_CORNERS]; // HhReason
     bool leakNoted[HH_CORNERS]; // sticky leak/sag flag (cleared once refilled and settled)
@@ -107,6 +111,8 @@ public:
 private:
     float cornerTarget(int i) const;
     static float clampf(float v, float lo, float hi);
+    void resetRuntimeKeepPreset();
+    int safeMinRideGoal(const HeightHoldInputs &in, int i, float base) const;
 
     // preset tracking
     bool havePreset_ = false;
@@ -138,8 +144,11 @@ private:
     // off-state snapshot + sticky leak flags
     float offH_[HH_CORNERS] = {0, 0, 0, 0};
     float offP_[HH_CORNERS] = {0, 0, 0, 0};
+    float offPrevH_[HH_CORNERS] = {0, 0, 0, 0};
     bool offRefValid_ = false;
+    uint32_t offStableSince_ = 0;
     bool leak_[HH_CORNERS] = {false, false, false, false};
+    bool lastCaution_ = false;
 
     // timing
     uint32_t stableSince_ = 0;
@@ -149,4 +158,5 @@ private:
     uint32_t lastActiveAt_ = 0;
     bool everActive_ = false;
     float heightMax_ = 100.0f;
+    bool lastEnabled_ = false;
 };

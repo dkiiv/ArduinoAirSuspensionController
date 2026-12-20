@@ -16,6 +16,8 @@ static uint32_t s_connectedAtMs = 0; // when the bridge last authenticated
 static bool s_haveSeq = false;
 static uint32_t s_lastSeq = 0;
 static uint32_t s_lastSeqChangeMs = 0;
+// Latched when the car was last seen moving / not in P; cleared only by a healthy parked report.
+static bool s_motionLatched = false;
 
 void vehicleSignalsSetBridgeConnected(bool connected)
 {
@@ -51,6 +53,19 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
     s_haveReport = true;
     s_everReport = true;
     s_lastFreshMs = nowMs;
+    {
+        const bool awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
+        const bool speedValid = (r.flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
+        const bool gearValid = (r.flags & CAN_REPORT_FLAG_GEAR_VALID) != 0;
+        const float speedMs = r.speed_ms10 / 100.0f;
+        if (awake)
+        {
+            if ((speedValid && speedMs > 0.5f) || (gearValid && r.gear != CAN_GEAR_P))
+                s_motionLatched = true;
+            else if (speedValid && speedMs <= 0.2f && (!gearValid || r.gear == CAN_GEAR_P))
+                s_motionLatched = false;
+        }
+    }
     portEXIT_CRITICAL(&vsMux);
 }
 
@@ -82,6 +97,10 @@ bool vehicleSignalsGet(VehicleSignals &out)
     // A frozen report (same seq repeated) from a wedged bridge is stale even if packets keep arriving.
     if (haveSeq && (uint32_t)(now - seqChangeAt) > CAN_BRIDGE_REPORT_STALE_MS)
         return false;
+    // End-to-end freshness: the report's oldest source sample must still be within the budget.
+    const uint32_t effAge = age + (uint32_t)r.sample_age_ms;
+    if (effAge > CAN_BRIDGE_REPORT_STALE_MS)
+        return false;
 
     out.awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
     out.bus0Alive = (r.flags & CAN_REPORT_FLAG_BUS0_ALIVE) != 0;
@@ -94,7 +113,8 @@ bool vehicleSignalsGet(VehicleSignals &out)
     out.steerDeg = r.steer_deg10 / 10.0f;
     out.latAccelValid = (r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID) != 0;
     out.latAccelMs2 = r.lat_accel_ms2 / 100.0f;
-    out.ageMs = age;
+    out.ageMs = effAge;
+    out.sampleAgeMs = r.sample_age_ms;
     out.seq = r.seq;
     return true;
 }
@@ -114,20 +134,34 @@ bool vehicleSignalsCanCaution()
     const bool haveSeq = s_haveSeq;
     const uint32_t seqChangeAt = s_lastSeqChangeMs;
     const bool everSeen = s_everReport || s_everConnected;
+    const bool motionLatched = s_motionLatched;
+    const uint16_t sampleAge = s_report.sample_age_ms;
     const uint32_t flags = s_report.flags;
     portEXIT_CRITICAL(&vsMux);
     if (!everSeen)
         return false; // no CAN bridge on this car: nothing was lost
     const uint32_t now = millis();
-    const bool fresh = connected && have && (uint32_t)(now - at) <= CAN_BRIDGE_REPORT_STALE_MS &&
-                       (!haveSeq || (uint32_t)(now - seqChangeAt) <= CAN_BRIDGE_REPORT_STALE_MS);
+    const uint32_t age = now - at;
+    const bool fresh = connected && have && age <= CAN_BRIDGE_REPORT_STALE_MS &&
+                       (!haveSeq || (uint32_t)(now - seqChangeAt) <= CAN_BRIDGE_REPORT_STALE_MS) &&
+                       age + (uint32_t)sampleAge <= CAN_BRIDGE_REPORT_STALE_MS;
     if (!fresh)
         return true; // bridge was providing data and is now disconnected / stale / frozen
     const bool awake = (flags & CAN_REPORT_FLAG_AWAKE) != 0;
     const bool speedValid = (flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
+    if (!awake && motionLatched)
+        return true; // total CAN loss after driving: not proof of a parked car
     if (awake && !speedValid)
         return true; // CAN alive but speed unknown: never assume the car is parked
     return false;
+}
+
+bool vehicleSignalsMotionUnresolved()
+{
+    portENTER_CRITICAL(&vsMux);
+    const bool latched = s_motionLatched;
+    portEXIT_CRITICAL(&vsMux);
+    return latched;
 }
 
 bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs)

@@ -5,6 +5,7 @@
 
 #include "CanBridgeProtocol.h"
 #include "car_profile.h"
+#include "dbc_parser.h"
 #include "signal_decode.h"
 #include "vehicle_state.h"
 
@@ -59,6 +60,7 @@ static void frame_steer(uint8_t *d, uint64_t raw, uint64_t validity, uint64_t st
 
 static car_profile_t g_tesla;
 static car_profile_t g_generic;
+static car_profile_t g_edge;
 
 static void test_bit_extract(void)
 {
@@ -143,6 +145,70 @@ static void test_generic_profile(void)
     check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && near(r.speed_ms10, 2235, 1), "50 mph Motorola speed -> 22.35 m/s");
 }
 
+static void test_edge_profile(void)
+{
+    printf("parser edge cases (scaled gear, negative SNA, duplicates, malformed)\n");
+    char err[192];
+    check(car_profile_load(&g_edge, "fixtures/edge", err, sizeof(err)), "loads edge fixture");
+    if (!g_edge.valid)
+    {
+        printf("    err: %s\n", err);
+        return;
+    }
+    check(g_edge.defs[CP_SPEED].is_signed == 1 && g_edge.defs[CP_SPEED].sna_raw == 0xFF,
+          "negative VAL_ SNA normalised to the 8-bit raw width (0xFF)");
+    check(g_edge.defs[CP_GEAR].scale == 2.0 && g_edge.defs[CP_GEAR].msg_id == 300, "scaled gear signal parsed");
+    check(g_edge.defs[CP_STEER].msg_id == 300 && g_edge.defs[CP_STEER].start_bit == 16,
+          "duplicate signal name: first definition (MSG 300, bit 16) wins");
+    const char *wanted[1] = {"BadSig"};
+    dbc_signal_t bad;
+    check(dbc_lookup_signals("fixtures/edge/edge.dbc", wanted, 1, &bad, err, sizeof(err)) == 0 && !bad.found,
+          "signal with out-of-range start bit (256) is rejected");
+
+    // Signed SNA: raw 0xFF means -1 on an 8-bit signed signal -> SNA. Raw 10 -> +10 m/s.
+    vehicle_state_t s;
+    vehicle_state_init(&s, &g_edge);
+    uint8_t d[8] = {0};
+    d[1] = 10; // NegSna raw 10 at bit 8
+    vehicle_state_on_frame(&s, 0, 300, d, 8, 100);
+    can_bridge_report_t r;
+    vehicle_state_build_report(&s, 100, &r);
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1000, "signed speed raw 10 -> 10.00 m/s");
+    d[1] = 0xFF;
+    vehicle_state_on_frame(&s, 0, 300, d, 8, 200);
+    vehicle_state_build_report(&s, 200, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID), "signed -1 SNA invalidates speed immediately");
+
+    // Scaled gear: raw 1 = P even though scale 2 makes the physical value 2.0 (which naive scaled
+    // lookup would mistake for raw 2 = R).
+    memset(d, 0, sizeof(d));
+    d[0] = 1; // ScaledGear raw 1 at bit 0
+    vehicle_state_on_frame(&s, 0, 300, d, 8, 300);
+    vehicle_state_build_report(&s, 300, &r);
+    check((r.flags & CAN_REPORT_FLAG_GEAR_VALID) && r.gear == CAN_GEAR_P,
+          "scaled gear raw 1 maps to P (not R via scaled value 2.0)");
+    check(car_profile_gear_raw(&g_edge, 1) == CAN_GEAR_P && car_profile_gear(&g_edge, 2.0) == CAN_GEAR_P,
+          "raw lookup and physical inverse both map scaled raw 1 to P");
+
+    // Wrong message with the duplicate name must not decode as the selected steering signal.
+    memset(d, 0x55, sizeof(d));
+    vehicle_state_on_frame(&s, 0, 301, d, 8, 400);
+    vehicle_state_build_report(&s, 400, &r);
+    check(r.steer_deg10 == 0, "duplicate-name signal from later message ignored");
+
+    // SNA on a matching frame invalidates the previously valid sample immediately (M1).
+    memset(d, 0, sizeof(d));
+    set_bits(d, 16, 8, 42);
+    vehicle_state_on_frame(&s, 0, 300, d, 8, 500);
+    vehicle_state_build_report(&s, 500, &r);
+    check((r.flags & CAN_REPORT_FLAG_STEER_VALID) && r.steer_deg10 == 420, "steering raw 42 (scale 1) = 42.0 deg");
+    memset(d, 0, sizeof(d));
+    set_bits(d, 16, 8, 0); // valid-looking but then a truncated frame invalidates the DLC path:
+    vehicle_state_on_frame(&s, 0, 300, d, 1, 600); // 1 byte: cannot hold steering at bit 16
+    vehicle_state_build_report(&s, 600, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "short matching frame invalidates previous steering");
+}
+
 static void test_signal_decode(void)
 {
     printf("signal decoding (opendbc Tesla Model 3)\n");
@@ -205,6 +271,7 @@ static void test_vehicle_state(void)
           "bus0 traffic -> awake + bus0 alive, bus1 not alive");
     check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111, "speed 40 km/h -> 11.11 m/s (1111)");
     check((r.flags & CAN_REPORT_FLAG_GEAR_VALID) && r.gear == CAN_GEAR_D, "gear D reported");
+    check(r.sample_age_ms == 0, "sample_age_ms=0 when all used samples are from now");
     check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "steering not valid before any steering frame");
     check(!(r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID), "lateral accel not valid without steering");
 
@@ -232,7 +299,9 @@ static void test_vehicle_state(void)
     const double expect = 20.0 * 20.0 * tan(5.0 * 3.14159265358979323846 / 180.0) / 2.875 * 100.0;
     check((r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID) && fabs((double)r.lat_accel_ms2 - expect) <= 1.0,
           "lateral accel: 20 m/s, 60 deg wheel -> ~12.17 m/s^2 (1217)");
-    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 2000, "speed 72 km/h -> 20.00 m/s");
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 2000, "speed 72 km/h -> 2000");
+    // Gear frame is from t=1000 while speed/steering are t=1300 -> sample age 300 ms.
+    check(r.sample_age_ms == 300, "sample_age_ms = 300 ms (oldest used sample: gear from t=1000)");
 
     // left turn sign follows steering sign
     frame_steer(d, (uint64_t)llround((-60.0 + 819.2) / 0.1), 1, 0);
@@ -253,6 +322,14 @@ static void test_vehicle_state(void)
     vehicle_state_build_report(&s2, 100, &r);
     check(!(r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID), "wheelbase_m=0 disables lateral acceleration");
 
+    // Valid steering then an SNA frame on the same message must invalidate steering immediately.
+    frame_steer(d, 16383, 1, 0);
+    vehicle_state_on_frame(&s, 1, 0x129, d, 8, 1310);
+    vehicle_state_build_report(&s, 1310, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "steer SNA frame invalidates steering immediately");
+    frame_steer(d, (uint64_t)llround((60.0 + 819.2) / 0.1), 1, 0);
+    vehicle_state_on_frame(&s, 1, 0x129, d, 8, 1320);
+
     // wrong bus / unknown id / short dlc do nothing to decoded values
     frame_speed(d, 1400);
     vehicle_state_on_frame(&s, 1, 0x257, d, 8, 1370); // speed msg on bus1: must not decode
@@ -264,7 +341,7 @@ static void test_vehicle_state(void)
     frame_speed(d, 1000);
     vehicle_state_on_frame(&s, 0, 0x257, d, 2, 1370);
     vehicle_state_build_report(&s, 1370, &r);
-    check(r.speed_ms10 == 2000, "short frame ignored");
+    check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID), "short matching frame invalidates speed immediately");
 
     // stale values drop out of the report
     vehicle_state_build_report(&s, 1350 + VS_SIGNAL_STALE_MS + 1, &r);
@@ -293,7 +370,7 @@ static void test_report_packet(void)
     can_bridge_report_t o;
     memset(&o, 0, sizeof(o));
     check(can_bridge_decode_report(pkt, sizeof(pkt), &o), "report decodes");
-    check(o.version == 2 && o.flags == r.flags && o.gear == CAN_GEAR_R, "flags + gear round-trip");
+    check(o.version == 3 && o.flags == r.flags && o.gear == CAN_GEAR_R, "flags + gear round-trip");
     check(o.speed_ms10 == 1111 && o.steer_deg10 == -808, "speed + negative steering round-trip");
     check(o.seq == 0x12345678 && o.uptime_ms == 0x9ABCDEF0, "seq + uptime round-trip");
     check(o.lat_accel_ms2 == -1217, "lateral accel round-trip");
@@ -313,6 +390,7 @@ int main(void)
     test_bit_extract();
     test_profile_load();
     test_generic_profile();
+    test_edge_profile();
     if (g_tesla.valid)
     {
         test_signal_decode();

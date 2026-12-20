@@ -96,6 +96,8 @@ The decoder is generic. To add a car:
    steering_status_ok=0          # value that means OK (default 0)
    wheelbase_m=2.875             # metres; 0 disables lateral acceleration
    steer_ratio=12.0              # steering wheel degrees per road-wheel degree (1.0 = DBC is road-wheel angle)
+   ble_name=OASMan-XXXX          # optional: exact manifold BLE name to attach to; match the manifold's saved bleName (default BT_NAME "OASMan" prefix if empty)
+   bridge_key=0x4F41534D         # optional: bridge-role auth key (must match manifold CAN_BRIDGE_AUTH_KEY)
    ```
 
    Rules and limits of the profile/DBC support:
@@ -165,20 +167,24 @@ a_lat = v^2 * tan(steering_wheel_angle_deg / steer_ratio * pi/180) / wheelbase_m
 
 The manifold's existing GATT server is used; no new GATT service.
 
-1. Scan for a device advertising the local name `OASMan` (or the OASMan service UUID
-   `679425c8-d3b4-4491-9eb2-3e3d15b625f0`), connect, exchange MTU, discover the OASMan service and its REST
-   characteristic `f573f13f-b38e-415e-b8f0-59a6a19a4e02`.
+1. Scan for a device advertising **both** the expected local name (`ble_name=` exact, else the `OASMan`
+   prefix) **and** the OASMan service UUID `679425c8-d3b4-4491-9eb2-3e3d15b625f0`; connect, exchange MTU
+   (must be ≥ 107), discover the OASMan service and its REST characteristic
+   `f573f13f-b38e-415e-b8f0-59a6a19a4e02`.
 2. Subscribe to REST notifications (auth response arrives there), then write an `AUTHPACKET` (cmd 22) with
    the manifold passkey (`CAN_BRIDGE_PASSKEY`, default `202778` = `BLE_PASSKEY` in `user_defines.h`; if the
-   passkey was changed in the manifold app/NVS, build the bridge with `-D CAN_BRIDGE_PASSKEY=<value>`) and a
-   role byte: `args[8] = 1` (CAN bridge). The manifold authenticates it like any client but records the
+   passkey was changed in the manifold app/NVS, build the bridge with `-D CAN_BRIDGE_PASSKEY=<value>`), a
+   role byte `args[8] = 1` (CAN bridge), and the 32-bit bridge auth key `args[9..12]` LE (default
+   `0x4F41534D` = `CAN_BRIDGE_DEFAULT_KEY`, override per vehicle with `-D CAN_BRIDGE_AUTH_KEY=0x...` on
+   the manifold build and `bridge_key=` here). The manifold requires that key for the bridge role (a UI
+   client that sets the role byte without it is rejected), accepts only one bridge, and records the
    connection as the CAN bridge: it is **excluded from `getBLEConnectedClientCount()`** (not a phone/UI
    client) and its vehicle state drives `isVehicleOn()` (vehicle-on) instead of the phone connection.
-3. Every 100 ms write a `CANREPORT` packet (cmd 40) to REST:
+3. Every 100 ms write a `CANREPORT` packet (cmd 40) to REST (all REST writes must be exactly 104 bytes):
 
 | args offset | Type | Field |
 |---|---|---|
-| 0 | u8 | version = 2 |
+| 0 | u8 | version = 3 |
 | 1 | u8 | flags: bit0 awake, bit1 speed valid, bit2 gear valid, bit3 steering valid, bit4 CAN0 alive, bit5 CAN1 alive, bit6 lateral accel valid |
 | 2 | u8 | gear (1=P 2=R 3=N 4=D; 0 unknown) |
 | 4 | u16 LE | speed, 0.01 m/s |
@@ -186,6 +192,7 @@ The manifold's existing GATT server is used; no new GATT service.
 | 8 | u32 LE | seq (bridge uptime ms) |
 | 12 | u32 LE | uptime ms |
 | 16 | i16 LE | lateral acceleration, 0.01 m/s² (v²·tan(steer/ratio)/wheelbase) |
+| 18 | u16 LE | sample_age_ms: age of the oldest CAN sample in this report (end-to-end freshness) |
 
 `awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
 valid while a decoded frame is younger than 1 s. Validity, SNA raw values, range checks and DLC checks are
@@ -204,7 +211,12 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-68 checks including the real opendbc Tesla DBC and the generic non-Tesla fixture.
+83 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+
+Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
+(strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
+car or with a second ACKing ECU. The bridge also requires exact 104-byte REST packets, rejects MTU < 107,
+times out every GATT/auth state and reconnects if a CANREPORT write callback is lost.
 
 Serial log shows the loaded profile, bus frame counters, BLE state (`searching` / `ready`) and the latest
 decoded values every 10 s. On the board:
@@ -212,7 +224,7 @@ decoded values every 10 s. On the board:
 - `flags=` must show the valid bits for the signals the car is producing (bit1 speed while moving, bit2
   gear, bit3 steering, bit6 lateral accel while moving with steering).
 - On the manifold (diag build) look for `CAN bridge authenticated on handle N`, `CAN bridge disconnected`,
-  and the 1 Hz `VEH fresh=1 bridge=1 awake=1 ... spd=.. gear=.. steer=..` line.
+  and the 1 Hz `VEH fresh=1 bridge=1 caution=0 awake=1 bus0=1 bus1=1 spd=.. gear=.. steer=.. age=..` line.
 - Verify with a real drive: speed matches the touchscreen, gear follows P/R/N/D, steering sign follows the
   wheel.
 

@@ -4,14 +4,30 @@
 #include <math.h>
 #include <string.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
 #include "components/wheel.h"
 
 static HeightHoldLogic s_logic;
+static SemaphoreHandle_t s_hhMutex = nullptr;
 static uint8_t s_lastState = 0xFF;
 static bool s_lastLeak[HH_CORNERS] = {false, false, false, false};
+
+static void hhLock()
+{
+    if (s_hhMutex)
+        xSemaphoreTake(s_hhMutex, portMAX_DELAY);
+}
+
+static void hhUnlock()
+{
+    if (s_hhMutex)
+        xSemaphoreGive(s_hhMutex);
+}
 
 static const char *hhWheelName(int i)
 {
@@ -47,9 +63,23 @@ bool heightHoldEnabled()
 
 void heightHoldSetup()
 {
+    if (!s_hhMutex)
+        s_hhMutex = xSemaphoreCreateMutex();
+    hhLock();
     s_logic.reset();
+    hhUnlock();
     memset(s_lastLeak, 0, sizeof(s_lastLeak));
     s_lastState = 0xFF;
+}
+
+void heightHoldCancelAutoGoals()
+{
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        Wheel *w = getWheel(i);
+        if (w)
+            w->cancelAutoGoalIfActive();
+    }
 }
 
 bool heightHoldAdjustPresetGoals(int goals[4])
@@ -59,7 +89,9 @@ bool heightHoldAdjustPresetGoals(int goals[4])
     float f[HH_CORNERS];
     for (int i = 0; i < HH_CORNERS; i++)
         f[i] = (float)goals[i];
+    hhLock();
     const bool adjusted = s_logic.adjustTargetsForPresetLoad(f);
+    hhUnlock();
     if (adjusted)
     {
         for (int i = 0; i < HH_CORNERS; i++)
@@ -95,7 +127,17 @@ void heightHoldLoop()
     in.nowMs = millis();
 
     HeightHoldOutputs out;
+    hhLock();
     s_logic.update(in, out);
+    const float twist = s_logic.twist();
+    const bool twistValid = s_logic.twistValid();
+    hhUnlock();
+
+    // OFF / CAUTION: cancel any automatic goal routine still running; min-ride fills below will
+    // start only after the wheels are idle and are marked onlyAirUp.
+    const bool autoAllowed = in.enabled && in.inUse && out.state != HH_OFF && out.state != HH_CAUTION;
+    if (!autoAllowed)
+        heightHoldCancelAutoGoals();
 
     // Log leak/sag notes and state changes (never spam per tick).
     for (int i = 0; i < HH_CORNERS; i++)
@@ -112,11 +154,11 @@ void heightHoldLoop()
     if (out.state != s_lastState)
     {
         const char *st = out.state == HH_DRIVING ? "DRIVING"
-                         : out.state == HH_CAUTION ? "CAUTION (CAN lost: no auto vent, min-ride lift only)"
+                         : out.state == HH_CAUTION ? "CAUTION (no speed/CAN evidence: no auto vent, min-ride lift only)"
                          : out.state == HH_PARKED  ? "PARKED"
                                                    : "OFF";
         Serial.printf("HEIGHTHOLD: %s (vehicle %s, twist=%.1f%s)\n", st, in.inUse ? "ON" : "OFF",
-                      s_logic.twist(), s_logic.twistValid() ? "" : " (none)");
+                      twist, twistValid ? "" : " (none)");
         s_lastState = out.state;
     }
 
@@ -130,10 +172,11 @@ void heightHoldLoop()
         Wheel *w = getWheel(i);
         if (!w)
             continue;
-        if (w->initPressureGoal(out.goal[i]))
+        // Automatic goals never overwrite a running goal; explicit user goals do (via queueing).
+        if (w->initPressureGoalAuto(out.goal[i], out.onlyAirUp[i]))
         {
-            Serial.printf("HEIGHTHOLD: %s -> %d%% (%s, h=%.1f)\n", hhWheelName(i), out.goal[i],
-                          hhReasonName(out.reason[i]), in.height[i]);
+            Serial.printf("HEIGHTHOLD: %s -> %d%% (%s%s, h=%.1f)\n", hhWheelName(i), out.goal[i],
+                          hhReasonName(out.reason[i]), out.onlyAirUp[i] ? ", air-up only" : "", in.height[i]);
         }
     }
 }

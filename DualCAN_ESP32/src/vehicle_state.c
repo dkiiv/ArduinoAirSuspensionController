@@ -27,10 +27,17 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
         if (d->msg_id == 0xFFFFFFFFu || d->msg_id != id || (d->bus >= 0 && d->bus != bus))
             continue;
         double v;
-        if (!signal_decode(d, data, dlc, &v))
+        uint64_t raw = 0;
+        if (!signal_decode_ex(d, data, dlc, &v, &raw))
+        {
+            // This frame is for the message carrying the signal, but the signal itself is SNA,
+            // out of range or truncated: invalidate it now rather than keep the previous sample.
+            s->have[i] = false;
             continue;
+        }
         s->have[i] = true;
         s->value[i] = v;
+        s->raw[i] = raw;
         s->at_ms[i] = now_ms;
         s->decoded[i]++;
     }
@@ -45,6 +52,11 @@ static bool fresh(const vehicle_state_t *s, int idx, uint32_t now_ms, double *v)
     if (v)
         *v = s->value[idx];
     return true;
+}
+
+static uint16_t age_clamp(uint32_t age)
+{
+    return age > 65000u ? 65000u : (uint16_t)age;
 }
 
 void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_bridge_report_t *out)
@@ -70,6 +82,8 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
     if (!p || !p->valid)
         return;
 
+    uint32_t maxAge = 0;
+
     bool have_speed = false, have_steer = false;
     double speed_ms = 0.0, steer_deg = 0.0;
 
@@ -84,16 +98,22 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
             out->speed_ms10 = (uint16_t)lround(ms10 > 65535.0 ? 65535.0 : ms10);
             have_speed = true;
             speed_ms = ms;
+            const uint32_t a = now_ms - s->at_ms[p->idx_speed];
+            if (a > maxAge)
+                maxAge = a;
         }
     }
 
     if (fresh(s, p->idx_gear, now_ms, &v))
     {
-        const uint8_t g = car_profile_gear(p, v);
+        const uint8_t g = car_profile_gear_raw(p, s->raw[p->idx_gear]);
         if (g != 0)
         {
             out->flags |= CAN_REPORT_FLAG_GEAR_VALID;
             out->gear = g;
+            const uint32_t a = now_ms - s->at_ms[p->idx_gear];
+            if (a > maxAge)
+                maxAge = a;
         }
     }
 
@@ -113,6 +133,21 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
             out->steer_deg10 = (int16_t)lround(fmax(-32768.0, fmin(32767.0, deg10)));
             have_steer = true;
             steer_deg = v;
+            const uint32_t a = now_ms - s->at_ms[p->idx_steer];
+            if (a > maxAge)
+                maxAge = a;
+            if (p->has_steer_validity)
+            {
+                const uint32_t av = now_ms - s->at_ms[p->idx_steer_validity];
+                if (av > maxAge)
+                    maxAge = av;
+            }
+            if (p->has_steer_status)
+            {
+                const uint32_t as = now_ms - s->at_ms[p->idx_steer_status];
+                if (as > maxAge)
+                    maxAge = as;
+            }
         }
     }
 
@@ -129,4 +164,6 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
             out->lat_accel_ms2 = (int16_t)lround(a100);
         }
     }
+
+    out->sample_age_ms = age_clamp(maxAge);
 }

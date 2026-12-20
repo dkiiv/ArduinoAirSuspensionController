@@ -44,6 +44,9 @@ bool isVehicleOn();
 bool isVehicleInUse();
 // Profile index of the last loadProfileAirUp() call (the active height/pressure preset).
 byte getActiveProfileIndex();
+// Deferred cold-boot "rise on start" preset load (runs once vehicle-in-use is stable and healthy).
+void requestRiseOnStart();
+void riseOnStartLoop();
 bool isVehicleParked(bool dontTrustEBrakeAlone = false, bool requireBothAccAndEbrake_or_GPS = false);
 bool isKeepAliveTimerExpired();
 namespace PressureSensorCalibration

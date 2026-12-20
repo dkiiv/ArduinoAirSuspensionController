@@ -90,7 +90,7 @@ void beginSaveData()
 
 ProfileRaw readProfile(byte profileIndex)
 {
-    static ProfileRaw profile;
+    ProfileRaw profile{};
     profile.profileNum = profileIndex;
     profile.pressure[WHEEL_FRONT_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_PASSENGER].get().i;
     profile.pressure[WHEEL_REAR_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_REAR_PASSENGER].get().i;

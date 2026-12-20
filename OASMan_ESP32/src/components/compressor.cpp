@@ -98,6 +98,14 @@ void Compressor::enableDisableOverride(bool enable)
     }
 }
 
+void Compressor::pauseForVent(uint32_t ms)
+{
+    // Uses the existing freeze window: loop() closes the trigger and returns while frozen.
+    const unsigned long until = millis() + ms;
+    if (this->pauseExecutionUntilTime < until)
+        this->pauseExecutionUntilTime = until;
+}
+
 void Compressor::updateFreezeTimer(unsigned long curTime)
 {
     this->lastFreezeTime = curTime;

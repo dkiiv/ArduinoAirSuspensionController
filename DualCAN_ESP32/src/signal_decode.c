@@ -1,6 +1,7 @@
 #include "signal_decode.h"
 
 #include <math.h>
+#include <stddef.h>
 
 static inline bool bit_at(const uint8_t *data, int bitpos)
 {
@@ -62,7 +63,8 @@ double signal_raw_to_phys(const signal_def_t *def, uint64_t raw)
     return v * def->scale + def->offset;
 }
 
-bool signal_decode(const signal_def_t *def, const uint8_t *data, uint8_t dlc, double *phys_out)
+bool signal_decode_ex(const signal_def_t *def, const uint8_t *data, uint8_t dlc, double *phys_out,
+                      uint64_t *raw_out)
 {
     uint64_t raw;
     if (!def || !phys_out)
@@ -77,5 +79,12 @@ bool signal_decode(const signal_def_t *def, const uint8_t *data, uint8_t dlc, do
     if (def->min_phys < def->max_phys && (v < def->min_phys - 1e-9 || v > def->max_phys + 1e-9))
         return false;
     *phys_out = v;
+    if (raw_out)
+        *raw_out = raw;
     return true;
+}
+
+bool signal_decode(const signal_def_t *def, const uint8_t *data, uint8_t dlc, double *phys_out)
+{
+    return signal_decode_ex(def, data, dlc, phys_out, NULL);
 }

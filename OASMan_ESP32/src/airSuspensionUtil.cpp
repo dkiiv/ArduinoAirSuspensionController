@@ -1,8 +1,8 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
+#include <atomic>
 #include "heightHold.h"
-
 #pragma region variables
 
 InputType *pressureInputs[5];
@@ -283,10 +283,13 @@ static void initPressureGoalWithStretch(byte wheelNum, int goal)
     }
 }
 
-byte activeProfileIndex = 0;
+std::atomic<uint8_t> activeProfileIndex{0};
+std::atomic<bool> activeProfileCommanded{false};
 byte getActiveProfileIndex()
 {
-    return activeProfileIndex;
+    // Before any preset command, height hold targets the configured base profile rather than
+    // implicitly assuming profile 0 (which the user may have customized).
+    return activeProfileCommanded.load() ? activeProfileIndex.load() : getbaseProfile();
 }
 
 void loadProfileAirUp(int profileIndex)
@@ -295,7 +298,8 @@ void loadProfileAirUp(int profileIndex)
     {
         return;
     }
-    activeProfileIndex = profileIndex;
+    activeProfileIndex.store((uint8_t)profileIndex);
+    activeProfileCommanded.store(true);
     // load profile then air up
     ProfileRaw p = readProfile(profileIndex);
     int goals[4] = {p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER],
@@ -303,7 +307,10 @@ void loadProfileAirUp(int profileIndex)
     // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
     // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
     if (getheightSensorMode() && heightHoldEnabled())
+    {
+        heightHoldCancelAutoGoals(); // explicit user preset preempts any automatic hold goal
         heightHoldAdjustPresetGoals(goals);
+    }
     initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER]);
     initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER]);
     initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER]);
@@ -331,10 +338,13 @@ void airOutWithSafetyCheck()
 #pragma region accessory_wire
 
 bool vehicleOn = true; // want this to be true to begin so it sets the current time first thing so it knows it was on and doesn't run the off routine first.
+// True only after the first debounced vehicle-on sample has been collected; prevents automatic
+// actuation (compressor / maintain) during the boot window before the ACC state is known.
+bool vehicleOnInitialized = false;
 unsigned long lastTimeLive = 0;
 bool isVehicleOn()
 {
-    return vehicleOn;
+    return vehicleOn && vehicleOnInitialized;
 }
 
 // Vehicle ON for automatic air-up / hold / compressor decisions (stricter than isVehicleOn()):
@@ -382,12 +392,15 @@ bool forceShutoff = false;
 
 InputType *accessoryWire;
 InputType *outputKeepESPAlive;
+static int s_accSampleCount = 0;
 void accessoryWireSetup()
 {
     accessoryWire = accessoryInput;
     outputKeepESPAlive = outputKeepAlivePin;
     outputKeepESPAlive->digitalWrite(LOW);
     lastTimeLive = millis();
+    vehicleOnInitialized = false;
+    s_accSampleCount = 0;
 }
 const int accessoryWireSampleSize = 5;
 bool vehicleOnHistory[accessoryWireSampleSize];
@@ -411,7 +424,9 @@ void accessoryWireLoop()
     }
 #else
     sampleReading(vehicleOn, accessoryWire->digitalRead() == HIGH, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
-#endif
+    #endif
+    if (++s_accSampleCount >= accessoryWireSampleSize)
+    vehicleOnInitialized = true;
     if (isVehicleOn())
     {
         if (previousVehicleOn == false) {
@@ -458,13 +473,46 @@ void accessoryWireLoop()
 void accessoryWireSetup()
 {
     vehicleOn = true;
+    vehicleOnInitialized = true;
 }
 void accessoryWireLoop()
 {
     vehicleOn = true;
+    vehicleOnInitialized = true;
 }
 #endif
 
+#pragma endregion
+
+#pragma region rise_on_start
+// Cold-boot "rise on start" is deferred: wait for a stable, healthy vehicle-in-use (and no CAN
+// caution) before loading the preset, so it can never air down while the vehicle is off.
+static bool s_riseOnStartPending = false;
+static uint32_t s_riseSinceMs = 0;
+
+void requestRiseOnStart()
+{
+    s_riseOnStartPending = true;
+    s_riseSinceMs = 0;
+}
+
+void riseOnStartLoop()
+{
+    if (!s_riseOnStartPending)
+        return;
+    if (getsafetyMode() || !isVehicleInUse() || vehicleSignalsCanCaution())
+    {
+        s_riseSinceMs = 0;
+        return;
+    }
+    if (!s_riseSinceMs)
+        s_riseSinceMs = millis() ? millis() : 1;
+    if (millis() - s_riseSinceMs >= 1500)
+    {
+        s_riseOnStartPending = false;
+        loadProfileAirUp(RIDE_HEIGHT_PRESET_NUMBER);
+    }
+}
 #pragma endregion
 
 void downAllBags(int time)

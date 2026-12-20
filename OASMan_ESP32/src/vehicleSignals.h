@@ -22,7 +22,8 @@ struct VehicleSignals
     float steerDeg; // DBC SCCM_steeringAngle sign
     bool latAccelValid; // bridge derived it from speed + steering + car geometry
     float latAccelMs2;  // kinematic bicycle model; advisory/expected value
-    uint32_t ageMs; // report age at snapshot time
+    uint32_t ageMs; // end-to-end age (report age + bridge sample age) at snapshot time
+    uint16_t sampleAgeMs; // age of the oldest CAN sample inside the report
     uint32_t seq;
 };
 
@@ -45,3 +46,6 @@ bool vehicleSignalsCanCaution();
 // true = a bridge authenticated or reported within the last withinMs (used to keep the manifold
 // from treating a brief link drop as "vehicle off").
 bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs);
+// true = the car was last seen moving / not in P and has not since reported a healthy parked state
+// (speed ~0, gear P while awake). Cleared only by a fresh valid parked report.
+bool vehicleSignalsMotionUnresolved();

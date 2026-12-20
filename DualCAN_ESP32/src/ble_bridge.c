@@ -43,6 +43,8 @@ static struct
 {
     bb_state_t state;
     uint32_t passkey;
+    uint32_t bridge_key;
+    char want_name[32]; // empty = exact prefix "OASMan" match; set = exact name match
     uint8_t own_addr_type;
     bool synced;
     uint32_t state_since_ms;
@@ -56,6 +58,7 @@ static struct
     ble_addr_t peer;
 
     bool write_busy;
+    uint32_t write_sent_ms;
 } s = {.state = BB_IDLE, .conn_handle = BLE_HS_CONN_HANDLE_NONE};
 
 static uint32_t now_ms(void)
@@ -89,8 +92,16 @@ static int mtu_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
     (void)conn_handle;
     (void)arg;
     ESP_LOGI(TAG, "MTU exchange: status=%d mtu=%u", error ? error->status : -1, mtu);
-    if (s.state == BB_MTU)
-        start_disc_svc();
+    if (s.state != BB_MTU)
+        return 0;
+    if ((error && error->status != 0) || mtu < 107)
+    {
+        // 104-byte CANREPORT + 3-byte ATT header needs ATT_MTU >= 107.
+        ESP_LOGW(TAG, "MTU unusable (%u) -> disconnect", mtu);
+        ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        return 0;
+    }
+    start_disc_svc();
     return 0;
 }
 
@@ -113,8 +124,8 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             int rc = ble_gattc_exchange_mtu(s.conn_handle, mtu_cb, NULL);
             if (rc != 0)
             {
-                ESP_LOGW(TAG, "MTU exchange request rc=%d -> continuing discovery", rc);
-                start_disc_svc();
+                ESP_LOGW(TAG, "MTU exchange request rc=%d -> disconnect", rc);
+                ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
             }
         }
         return 0;
@@ -127,22 +138,36 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_NOTIFY_RX:
         if (event->notify_rx.attr_handle == s.rest_val_handle && event->notify_rx.om)
         {
-            uint8_t buf[128];
+            uint8_t buf[CAN_BRIDGE_BTOAS_SIZE];
             uint16_t len = OS_MBUF_PKTLEN(event->notify_rx.om);
-            if (len > sizeof(buf))
-                len = sizeof(buf);
+            if (len != CAN_BRIDGE_BTOAS_SIZE)
+            {
+                ESP_LOGW(TAG, "ignoring short/long REST notification len=%u", len);
+                return 0;
+            }
             os_mbuf_copydata(event->notify_rx.om, 0, len, buf);
+            if (s.state != BB_WAIT_AUTH)
+                return 0; // only an auth response while waiting for auth is meaningful
             const int res = can_bridge_auth_result(buf, len);
             if (res == 1)
             {
                 ESP_LOGI(TAG, "authenticated as CAN bridge");
                 s.state = BB_READY;
                 s.state_since_ms = now_ms();
+                s.write_busy = false;
             }
             else if (res == 2)
             {
                 ESP_LOGE(TAG, "authentication FAILED (passkey mismatch)");
                 ble_gap_terminate(s.conn_handle, BLE_ERR_AUTH_FAIL);
+            }
+            else if (res == -1)
+            {
+                // request echo / waiting, keep waiting for the final result
+            }
+            else
+            {
+                ESP_LOGW(TAG, "unexpected REST notification during auth (type %d)", res);
             }
         }
         return 0;
@@ -201,16 +226,34 @@ static void start_scan(void)
 
 static bool adv_matches(const struct ble_hs_adv_fields *f)
 {
-    if (f->name && f->name_len >= 6 && memcmp(f->name, "OASMan", 6) == 0)
-        return true;
+    // Require both the expected manifold identity and the OASMan service UUID in the advertisement:
+    // with several vehicles/manifolds nearby, matching either one alone could attach to another car.
+    bool name_ok = false;
+    if (f->name && f->name_len)
+    {
+        if (s.want_name[0])
+        {
+            name_ok = (f->name_len == (uint8_t)strlen(s.want_name) &&
+                       memcmp(f->name, s.want_name, f->name_len) == 0);
+        }
+        else
+        {
+            name_ok = (f->name_len >= 6 && memcmp(f->name, "OASMan", 6) == 0);
+        }
+    }
+    bool uuid_ok = false;
     if (f->uuids128)
     {
         for (int i = 0; i < f->num_uuids128; i++)
         {
             if (memcmp(f->uuids128[i].value, OASMAN_SVC_UUID.value, 16) == 0)
-                return true;
+                uuid_ok = true;
         }
     }
+    if (name_ok && uuid_ok)
+        return true;
+    if (name_ok && !uuid_ok)
+        ESP_LOGI(TAG, "ignoring OASMan-named advertiser without the OASMan service UUID");
     return false;
 }
 
@@ -317,7 +360,7 @@ static int auth_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
 static void send_auth(void)
 {
     uint8_t auth[CAN_BRIDGE_BTOAS_SIZE];
-    can_bridge_encode_auth(auth, s.passkey);
+    can_bridge_encode_auth_key(auth, s.passkey, s.bridge_key);
     s.state = BB_AUTH_SENDING;
     s.state_since_ms = now_ms();
     int rc = ble_gattc_write_flat(s.conn_handle, s.rest_val_handle, auth, sizeof(auth), auth_write_cb, NULL);
@@ -397,7 +440,10 @@ static int write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, st
     (void)arg;
     s.write_busy = false;
     if (error->status != 0)
-        ESP_LOGW(TAG, "CANREPORT write status=%d", error->status);
+    {
+        ESP_LOGW(TAG, "CANREPORT write status=%d -> reconnect", error->status);
+        ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
     return 0;
 }
 
@@ -423,10 +469,16 @@ static void host_task(void *param)
     nimble_port_freertos_deinit();
 }
 
-void ble_bridge_init(uint32_t passkey)
+void ble_bridge_init(uint32_t passkey, uint32_t bridge_key, const char *expected_name)
 {
     memset(&s, 0, sizeof(s));
     s.passkey = passkey;
+    s.bridge_key = bridge_key;
+    if (expected_name && expected_name[0])
+    {
+        strncpy(s.want_name, expected_name, sizeof(s.want_name) - 1);
+        s.want_name[sizeof(s.want_name) - 1] = '\0';
+    }
     s.conn_handle = BLE_HS_CONN_HANDLE_NONE;
     nimble_port_init();
     ble_hs_cfg.sync_cb = on_sync;
@@ -451,8 +503,15 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         if ((uint32_t)(t_ms - s.state_since_ms) > 9000)
         {
             ESP_LOGW(TAG, "connect timeout");
-            s.state = BB_IDLE;
-            s.retry_at_ms = t_ms + 2000;
+            ble_gap_conn_cancel();
+            reset_link();
+        }
+        break;
+    case BB_MTU:
+        if ((uint32_t)(t_ms - s.state_since_ms) > 5000)
+        {
+            ESP_LOGW(TAG, "MTU exchange timeout");
+            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_DISC_SVC:
@@ -473,6 +532,14 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
             ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
+    case BB_READY:
+        if (s.write_busy && (uint32_t)(t_ms - s.write_sent_ms) > 1000)
+        {
+            ESP_LOGW(TAG, "CANREPORT write callback timeout -> reconnect");
+            s.write_busy = false;
+            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        break;
     default:
         break;
     }
@@ -486,8 +553,14 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         can_bridge_encode_report(pkt, report);
         int rc = ble_gattc_write_flat(s.conn_handle, s.rest_val_handle, pkt, sizeof(pkt), write_cb, NULL);
         if (rc == 0)
+        {
             s.write_busy = true;
+            s.write_sent_ms = t_ms;
+        }
         else
-            ESP_LOGW(TAG, "CANREPORT write rc=%d", rc);
+        {
+            ESP_LOGW(TAG, "CANREPORT write rc=%d -> reconnect", rc);
+            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
     }
 }

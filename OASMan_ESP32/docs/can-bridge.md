@@ -37,31 +37,47 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
 
 ## BLE protocol (`ESP32_SHARED_LIBS/src/CanBridgeProtocol.h`)
 
-- The bridge authenticates on the manifold's REST characteristic exactly like the phone app (AUTHPACKET,
-  same passkey, default 202778) and sets byte `args[8] = 1` (role = CAN bridge; every existing client sends
-  0 there).
+- The bridge authenticates on the manifold's REST characteristic like the phone app (AUTHPACKET, same
+  passkey) and sets byte `args[8] = 1` (role = CAN bridge; every existing client sends 0 there) plus a
+  dedicated 32-bit bridge auth key in `args[9..12]` (LE; default `0x4F41534D`, override with
+  `-DCAN_BRIDGE_AUTH_KEY=` on both builds / `bridge_key=` in the bridge `profile.cfg`). Only one bridge
+  client is accepted; a second bridge-role or UI client self-asserting the role without the key is
+  rejected. This keeps the bridge role separate from the UI passkey (a UI client cannot become the bridge
+  just by setting the role byte).
+- All REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); short/truncated writes are rejected
+  instead of being zero-padded and parsed as a full packet. The bridge accepts only exact-104-byte auth
+  notifications while in `BB_WAIT_AUTH`, with timeouts on every GATT/auth state, MTU < 107 rejected, and
+  a 1 s write-callback watchdog that reconnects.
+- The bridge matches only advertisers that carry **both** the expected manifold name (exact `ble_name=`
+  from the profile when set, otherwise the `OASMan` prefix) and the OASMan service UUID, so two vehicles
+  in range do not cross-connect. Provision a unique `ble_name`/bridge key per vehicle where needed
+  (the manifold's saved BLE name is `bleName`, default `BT_NAME` = `OASMan`; set it per vehicle and match
+  it with `ble_name=`).
 - `ble.cpp` records bridge-role connections in `canBridgeClients`:
   - `getBLEConnectedClientCount()` does **not** count them (they are not phone/UI clients; the app can still
     connect normally and see the status stream).
   - Status notifications (4 Hz) are not sent to the bridge; only REST auth + CANREPORT cross the link.
-  - On disconnect the bridge's vehicle state is dropped.
-- New packet `CANREPORT = 40` (BTOasIdentifier), version 2: flags (awake, speed/gear/steering/lateral-accel
+  - On disconnect the bridge's vehicle state is dropped only when the last bridge client is gone.
+- New packet `CANREPORT = 40` (BTOasIdentifier), version 3: flags (awake, speed/gear/steering/lateral-accel
   valid, BUS0/1 alive), gear (1=P..4=D), speed 0.01 m/s, steering 0.1 deg, seq/uptime ms, lateral
-  acceleration 0.01 m/s² at byte offset 16. Decoded and validated in `vehicleSignals.cpp`; values older
-  than 1 s are ignored.
+  acceleration 0.01 m/s² at byte offset 16, and `sample_age_ms` at offset 18 (age of the oldest CAN sample
+  in the report). Decoded and validated in `vehicleSignals.cpp`.
 - **Freshness / bridge still there:** only the authenticated bridge-role client's CANREPORT is accepted.
   `vehicleSignalsGet()` requires the bridge connected flag, report age ≤ `CAN_BRIDGE_REPORT_STALE_MS`
-  (1 s; bridge sends at 10 Hz) **and** the report `seq` to keep advancing (a frozen/repeated report is
-  stale even if packets still arrive). BLE disconnect fires `vehicleSignalsOnBridgeDisconnect()` which
-  drops the cached report and clears the connected flag. Bridge-side, each signal is only flagged valid
-  for 1 s after its decoded CAN frame (bus alive 1 s, awake 3 s), so the manifold trusts the bridge's
-  per-signal validity rather than the last decoded value.
+  (1 s; bridge sends at 10 Hz), the report `seq` to keep advancing (a frozen/repeated report is stale even
+  if packets still arrive), and an **end-to-end** budget: `report age + sample_age_ms ≤ 1 s`. BLE disconnect
+  fires `vehicleSignalsOnBridgeDisconnect()` which drops the cached report and clears the connected flag.
+  Bridge-side, each signal is only flagged valid for 1 s after its decoded CAN frame (bus alive 1 s, awake
+  3 s); a current frame that is SNA/out-of-range/truncated invalidates that signal immediately instead of
+  leaving the previous value fresh.
 - **Bridge loss = side of caution:** `vehicleSignalsCanCaution()` is true once a bridge has been seen and
-  its data is now missing/stale/frozen, or CAN is awake while speed is invalid. The height-hold controller
-  then enters CAUTION (no auto vent, no twist adoption, min-ride lift only — see `docs/height-hold.md`),
-  pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on for a 60 s grace
-  after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
-  air-out-on-shutoff from a lost bridge).
+  its data is now missing/stale/frozen, or CAN is awake while speed is invalid, or the car was last seen
+  driving / not in P and then reports no CAN awake (total CAN loss is not confused with a parked sleep
+  until a fresh awake parked report is seen). The height-hold controller then enters CAUTION (no auto
+  vent, automatic goal cancelled, no twist adoption, min-ride air-up only — see `docs/height-hold.md`),
+  height hold also treats missing speed validity as caution, pressure-mode sensorless leveling pauses, and
+  `accessoryWireLoop()` keeps vehicle-on for a 60 s grace after the last bridge data instead of treating
+  the link drop as vehicle-off (no shutdown / air-out-on-shutoff from a lost bridge).
 
 ## Vehicle-on semantics
 
@@ -88,10 +104,10 @@ OFF (leaks are noted only) and resume when ON. Legacy pressure-mode `maintainPre
 
 ## Diagnostics
 
-Manifold serial (any build; printed from `vehicleSignals` on request):
+Manifold serial (printed at 1 Hz from the CANREPORT handler in `ble.cpp`):
 
 ```
-VEH fresh=1 bridge=1 awake=1 bus0=1 bus1=1 spd=11.11 gear=4 steer=12.3 age=45
+VEH fresh=1 bridge=1 caution=0 awake=1 bus0=1 bus1=1 spd=11.11 gear=4 steer=12.3 age=45
 ```
 
 `(invalid)` is appended to any signal that is not fresh/valid. See `DualCAN_ESP32/README.md` for the serial
@@ -99,15 +115,18 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 68/68 checks (DBC parser on the real opendbc Tesla DBC + a synthetic
-  non-Tesla Motorola/mph fixture; profile loading; speed/gear/steering scaling; SNA + implausible values;
-  steering validity/status gates; lateral acceleration formula + disabled geometry; wrong-bus/unknown
-  ID/short frame rejection; staleness, awake/bus-alive; CANREPORT v2 packet round-trip incl. lateral
-  accel; bridge auth role byte).
-- `OASMan_ESP32/test/run_tests.sh`: 53/53 checks over 14 scenarios for the height-hold controller (incl.
-  CAN-loss CAUTION: no vent, min-ride lift only, resumes on fresh data); see `docs/height-hold.md`.
-- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~678 KB image) and `-t buildfs` creates the
-  1.875 MB SPIFFS image from `dbc/`.
+- `DualCAN_ESP32/test/run_tests.sh`: 83/83 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+  non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
+  scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
+  immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
+  wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
+  round-trip incl. lateral accel; bridge auth role byte + bridge key).
+- `OASMan_ESP32/test/run_tests.sh`: 72/72 checks over 19 scenarios for the height-hold controller; see
+  `docs/height-hold.md`.
+- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~679 KB image) and `-t buildfs` creates the
+  1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
+  strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the
+  car or a second ACKing ECU on the bench.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build on this branch.
 
 ## Open items

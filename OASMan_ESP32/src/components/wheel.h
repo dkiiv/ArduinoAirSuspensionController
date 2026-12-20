@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <atomic>
+#include <mutex>
 #include <functional>
 #include <user_defines.h>
 #include "input_type.h"
@@ -64,6 +65,19 @@ private:
 
     bool onlyAirUp = false;
     std::function<void()> onPressureGoalComplete;
+    // Goal arbitration: an automatic (height-hold) goal never overwrites a running goal; an explicit
+    // user goal queues behind it and cancels the active routine. Auto goals can be cancelled on
+    // OFF / CAN caution.
+    std::atomic<bool> goalIsAuto{false};
+    std::atomic<bool> cancelGoalRequested{false};
+    std::mutex goalMx; // serializes goal command / pending / arm state across tasks
+    bool pendingGoalValid = false;
+    int pendingGoal = 0;
+    bool pendingOnlyAirUp = false;
+    bool pendingIsAuto = false;
+    std::function<void()> pendingOnComplete;
+    bool initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, bool isAuto);
+    void armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, bool isAuto);
     void trackPressureStability();
     bool isPressureStable();
 
@@ -75,6 +89,9 @@ public:
     Wheel(int solenoidInPin, int solenoidOutPin, InputType *pressurePin, InputType *levelSensorPin, byte thisWheelNum);
     bool initPressureGoal(int newPressure, std::function<void()> onComplete = nullptr);
     bool initPressureGoal(int newPressure, bool onlyAirUp, std::function<void()> onComplete = nullptr);
+    // Automatic height-hold goal: refused if a goal routine is already running, cancellable.
+    bool initPressureGoalAuto(int newPressure, bool onlyAirUp);
+    void cancelAutoGoalIfActive();
     void loop();
     void readInputs();
     float readLevelSensorRaw();

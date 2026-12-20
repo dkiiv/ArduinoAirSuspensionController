@@ -25,7 +25,7 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
         if (!*p || *p == ';')
             break;
         char *end = NULL;
-        unsigned long raw = strtoul(p, &end, 10);
+        long long v = strtoll(p, &end, 10);
         if (end == p)
             break;
         p = end;
@@ -45,11 +45,19 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
         text[len] = '\0';
         p = q + 1;
 
+        // DBC VAL_ raw values can be negative (e.g. -1 "SNA" on a signed signal). Normalise to the
+        // signal's raw bit width so it compares against extracted (unsigned) raw values.
+        uint64_t raw;
+        if (v < 0 && sig->bit_len > 0 && sig->bit_len < 64)
+            raw = (uint64_t)v & ((1ULL << sig->bit_len) - 1ULL);
+        else
+            raw = (uint64_t)v;
+
         if (strstr(text, "SNA"))
             sig->sna_raw = raw;
         if (sig->val_count < DBC_VAL_MAX)
         {
-            sig->val_raw[sig->val_count] = (uint32_t)raw;
+            sig->val_raw[sig->val_count] = raw;
             strncpy(sig->val_text[sig->val_count], text, DBC_VAL_TEXT_MAX - 1);
             sig->val_text[sig->val_count][DBC_VAL_TEXT_MAX - 1] = '\0';
             sig->val_count++;
@@ -94,9 +102,16 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
             char mname[96] = {0};
             if (sscanf(line, "BO_ %u %95[^:]: %u", &id, mname, &dlc) == 3)
             {
-                cur_msg_id = id;
-                cur_dlc = (uint8_t)dlc;
-                in_msg = true;
+                if (id > 0x7FFu || dlc > 8)
+                {
+                    in_msg = false; // extended-id or malformed message: ignore its signals
+                }
+                else
+                {
+                    cur_msg_id = id;
+                    cur_dlc = (uint8_t)dlc;
+                    in_msg = true;
+                }
             }
             else
             {
@@ -118,10 +133,21 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
                              &sign, &scale, &offset, &mn, &mx, rest);
             if (got < 9)
                 continue;
+            if (len == 0 || len > 32 || start > 63 || start + len > 64)
+                continue;
+            const bool be = (order == '0');
+            if (!(order == '0' || order == '1') || !(sign == '-' || sign == '+'))
+                continue;
+            if (!be && start + len > (unsigned)cur_dlc * 8)
+                continue; // Intel signal does not fit in the declared DLC
+            if (be && start >= (unsigned)cur_dlc * 8)
+                continue;
             int idx = find_wanted(name, names, n);
             if (idx < 0)
                 continue;
             dbc_signal_t *sig = &out[idx];
+            if (sig->found)
+                continue; // first matching definition wins
             sig->found = true;
             strncpy(sig->name, name, DBC_NAME_MAX - 1);
             sig->msg_id = cur_msg_id;

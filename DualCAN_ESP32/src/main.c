@@ -57,7 +57,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
-    ESP_LOGI(TAG, "DualCAN CAN bridge starting; passkey %" PRIu32, (uint32_t)CAN_BRIDGE_PASSKEY);
+    ESP_LOGI(TAG, "DualCAN CAN bridge starting");
 
     // Car profile: /spiffs/profile.cfg + the DBC it names (flashed from DualCAN_ESP32/dbc/ with
     // `pio run -e esp32-c6 -t uploadfs`). Without it the bridge stays alive (BLE + awake flag) but
@@ -106,7 +106,8 @@ void app_main(void)
     vehicle_state_t vs;
     vehicle_state_init(&vs, &profile);
 
-    ble_bridge_init(CAN_BRIDGE_PASSKEY);
+    ble_bridge_init(CAN_BRIDGE_PASSKEY, profile.bridge_key ? profile.bridge_key : (uint32_t)CAN_BRIDGE_AUTH_KEY,
+                    profile.ble_name);
 
     uint32_t last_report = 0;
     uint32_t last_stat = now_ms();

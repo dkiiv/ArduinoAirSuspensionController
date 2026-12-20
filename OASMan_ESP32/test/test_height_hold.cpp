@@ -517,6 +517,175 @@ static void test_can_caution(void)
           "caution does not adopt twist or correct on untrusted data");
 }
 
+static void test_min_ride_safe_goals(void)
+{
+    printf("min-ride: safe air-up-only goals (low preset, twist, caution)\n");
+    Sim s;
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        s.in.targetPreset[i] = 10.0f;
+        s.in.height[i] = 18.0f;
+        s.in.pressure[i] = 60.0f;
+    }
+    s.tick();
+    check(s.last.want[0] && s.last.onlyAirUp[0] && s.last.goal[0] >= 21 && s.last.goal[0] > s.in.height[0],
+          "low preset: min-ride goal clamped to floor/current, not 10");
+    check(s.last.reason[0] == HH_REASON_MIN_RIDE, "low preset: reason min-ride");
+
+    // Twisted pattern accepted, then corner below min ride: goal is floor, not twist target below floor.
+    Sim t;
+    t.in.height[0] = 70.0f;
+    t.in.height[1] = 30.0f;
+    t.in.height[2] = 30.0f;
+    t.in.height[3] = 70.0f;
+    t.run(10);
+    check(t.logic.twistValid(), "twist accepted before min-ride change");
+    t.in.minRide[1] = 40.0f;
+    t.in.minRide[2] = 40.0f;
+    t.in.height[1] = 38.0f;
+    t.in.height[2] = 38.0f;
+    bool saw = false;
+    for (int i = 0; i < 10 && !saw; i++)
+    {
+        t.tick();
+        if (t.last.want[1])
+        {
+            saw = true;
+            check(t.last.onlyAirUp[1] && t.last.goal[1] >= 41 && t.last.reason[1] == HH_REASON_MIN_RIDE,
+                  "twist + low corner: min-ride goal >= floor and air-up only");
+        }
+    }
+    check(saw, "twist + low corner: fill requested");
+
+    // CAUTION: same clamp applies, never a descent.
+    Sim c;
+    c.in.canCaution = true;
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        c.in.targetPreset[i] = 10.0f;
+        c.in.height[i] = 18.0f;
+        c.in.pressure[i] = 60.0f;
+    }
+    c.tick();
+    check(c.last.state == HH_CAUTION && c.last.want[0] && c.last.onlyAirUp[0] && c.last.goal[0] >= 21,
+          "caution min-ride: clamped goal, air-up only");
+}
+
+static void test_no_speed_is_caution(void)
+{
+    printf("missing speed evidence = caution (never parked vent)\n");
+    Sim s;
+    s.in.speedValid = false; // bridge absent / no speed yet
+    s.in.canCaution = false;
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.height[i] = 70.0f; // high
+    bool saw = false;
+    for (int i = 0; i < 25; i++)
+    {
+        s.tick();
+        saw |= Sim::anyWant(s.last);
+    }
+    check(s.last.state == HH_CAUTION && !saw, "no speed valid: caution, no vent");
+    s.in.height[0] = 18.0f;
+    s.in.minRide[0] = 20.0f;
+    bool lifted = false;
+    for (int i = 0; i < 8 && !lifted; i++)
+    {
+        s.tick();
+        if (s.last.want[0])
+        {
+            lifted = true;
+            check(s.last.onlyAirUp[0] && s.last.goal[0] >= 21, "no speed: min-ride lift only, air-up only");
+        }
+    }
+    check(lifted, "no speed: min-ride lift requested");
+}
+
+static void test_twist_edge_cases(void)
+{
+    printf("twist adoption edge cases\n");
+    // Single-corner 4.8% drop must not be mistaken for ground twist.
+    Sim s;
+    s.in.height[3] = 45.2f;
+    bool corrected = false;
+    for (int i = 0; i < 14 && !corrected; i++)
+    {
+        s.tick();
+        if (s.last.want[3] && s.last.goal[3] == 50 && s.last.onlyAirUp[3])
+            corrected = true;
+    }
+    check(!s.logic.twistValid(), "single-corner drop rejected as twist");
+    check(corrected, "single-corner drop corrected to preset");
+
+    // Below-min corner on a twisted stop: lift, then re-adopt twist (no flattening).
+    Sim t;
+    t.in.height[0] = 70.0f;
+    t.in.height[1] = 30.0f;
+    t.in.height[2] = 30.0f;
+    t.in.height[3] = 70.0f;
+    t.in.minRide[1] = 40.0f;
+    t.in.minRide[2] = 40.0f;
+    t.tick();
+    check(t.last.want[1] && t.last.want[2] && t.last.onlyAirUp[1], "below-min twisted corner lifts first");
+    t.in.anyActive = true;
+    t.tick();
+    t.in.height[1] = 51.0f;
+    t.in.height[2] = 51.0f;
+    t.in.anyActive = false;
+    t.run(20);
+    check(t.logic.twistValid(), "twist re-adopted after min-ride lift");
+    check(!Sim::anyWant(t.last), "no flattening of the twisted spot afterwards");
+}
+
+static void test_off_load_then_leak(void)
+{
+    printf("OFF: load then leak still flagged\n");
+    Sim s;
+    s.run(22);
+    s.in.inUse = false;
+    s.tick();
+    s.in.height[3] = 44.0f; // loaded while off (pressure rises)
+    s.in.pressure[3] = 95.0f;
+    for (int i = 0; i < 25; i++)
+        s.tick(); // >4 s stable -> OFF baseline refreshed
+    check(!s.last.leakNoted[3], "OFF load is not a leak");
+    s.in.height[3] = 35.0f; // leak after load
+    s.in.pressure[3] = 87.0f;
+    bool sawEvent = false;
+    for (int i = 0; i < 5; i++)
+    {
+        s.tick();
+        sawEvent |= s.last.leakEvent[3];
+    }
+    check(sawEvent && s.last.leakNoted[3], "leak after OFF load flagged");
+    check(!Sim::anyWant(s.last), "no actuation while OFF");
+}
+
+static void test_reenable_cleanup(void)
+{
+    printf("disable/re-enable: no stale preset bypass\n");
+    Sim s;
+    s.run(12);
+    s.in.targetPreset[0] = s.in.targetPreset[1] = s.in.targetPreset[2] = s.in.targetPreset[3] = 60.0f;
+    s.in.enabled = false;
+    s.tick();
+    s.in.enabled = true;
+    bool sawWant = false;
+    HeightHoldOutputs hit = {};
+    for (int i = 0; i < 15 && !sawWant; i++)
+    {
+        s.tick();
+        if (s.last.want[0])
+        {
+            sawWant = true;
+            hit = s.last;
+        }
+    }
+    check(sawWant, "after re-enable, low vs preset requests fill");
+    check(hit.reason[0] != HH_REASON_PRESET && hit.onlyAirUp[0] && hit.goal[0] == 60,
+          "re-enabled hold uses normal reason, not stale preset bypass");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -542,6 +711,11 @@ int main(void)
     test_thermal_and_unload();
     test_active_and_cooldown();
     test_can_caution();
+    test_min_ride_safe_goals();
+    test_no_speed_is_caution();
+    test_twist_edge_cases();
+    test_off_load_then_leak();
+    test_reenable_cleanup();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

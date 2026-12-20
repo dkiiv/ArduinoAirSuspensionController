@@ -23,9 +23,20 @@
 #define CAN_BRIDGE_ROLE_OFFSET_IN_ARGS 8
 #define CAN_BRIDGE_ROLE_UI 0
 #define CAN_BRIDGE_ROLE_CAN_BRIDGE 1
+// A bridge-role client must also present the dedicated bridge auth key (args[9..12], LE u32),
+// separate from the UI passkey. Any client can set the role byte; only a provisioned bridge knows
+// this key. Override per vehicle with -DCAN_BRIDGE_AUTH_KEY=0x... (same value in bridge profile.cfg
+// `bridge_key=` or build flag, and in the manifold build).
+#define CAN_BRIDGE_KEY_OFFSET_IN_ARGS 9
+#ifndef CAN_BRIDGE_DEFAULT_KEY
+#define CAN_BRIDGE_DEFAULT_KEY 0x4F41534Du // "OASM" default; change per vehicle in production
+#endif
+#ifndef CAN_BRIDGE_AUTH_KEY
+#define CAN_BRIDGE_AUTH_KEY CAN_BRIDGE_DEFAULT_KEY
+#endif
 
 // CANREPORT (cmd 40) args[] layout. All multi-byte fields are little-endian.
-#define CAN_REPORT_VERSION 2
+#define CAN_REPORT_VERSION 3
 
 enum
 {
@@ -57,6 +68,7 @@ enum
 #define CAN_REPORT_OFF_SEQ 8          // u32 LE, bridge uptime ms when the report was built
 #define CAN_REPORT_OFF_UPTIME_MS 12   // u32 LE
 #define CAN_REPORT_OFF_LAT_ACCEL_MS2 16 // i16 LE, lateral acceleration 0.01 m/s^2 (v^2*tan(steer/ratio)/wheelbase)
+#define CAN_REPORT_OFF_SAMPLE_AGE_MS 18 // u16 LE, age of the oldest sample used in this report (ms)
 
 typedef struct
 {
@@ -68,6 +80,7 @@ typedef struct
     uint32_t seq;
     uint32_t uptime_ms;
     int16_t lat_accel_ms2;
+    uint16_t sample_age_ms;
 } can_bridge_report_t;
 
 static inline uint16_t can_bridge_get_le16(const uint8_t *p)
@@ -94,8 +107,8 @@ static inline void can_bridge_put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-// Build the bridge's AuthPacket: passkey + AUTHRESULT_WAITING + role byte.
-static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], uint32_t passkey)
+// Build the bridge's AuthPacket: passkey + AUTHRESULT_WAITING + role byte + bridge key.
+static inline void can_bridge_encode_auth_key(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], uint32_t passkey, uint32_t bridge_key)
 {
     memset(pkt, 0, CAN_BRIDGE_BTOAS_SIZE);
     can_bridge_put_le16(pkt, CAN_BRIDGE_CMD_AUTH);
@@ -103,13 +116,19 @@ static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], ui
     can_bridge_put_le32(args + 0, passkey);
     can_bridge_put_le32(args + 4, 0); // AUTHRESULT_WAITING
     args[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS] = CAN_BRIDGE_ROLE_CAN_BRIDGE;
+    can_bridge_put_le32(args + CAN_BRIDGE_KEY_OFFSET_IN_ARGS, bridge_key);
+}
+
+static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], uint32_t passkey)
+{
+    can_bridge_encode_auth_key(pkt, passkey, CAN_BRIDGE_AUTH_KEY);
 }
 
 // Classify a REST-characteristic notification / write payload:
 // 0 = not an auth response, 1 = success, 2 = fail, 3 = update-key, -1 = waiting (request echo).
 static inline int can_bridge_auth_result(const uint8_t *pkt, size_t len)
 {
-    if (len < 12 || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_AUTH)
+    if (len != CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_AUTH)
         return 0;
     const uint32_t r = can_bridge_get_le32(pkt + 4 + 4);
     if (r == 0)
@@ -134,12 +153,13 @@ static inline void can_bridge_encode_report(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], 
     can_bridge_put_le32(a + CAN_REPORT_OFF_SEQ, r->seq);
     can_bridge_put_le32(a + CAN_REPORT_OFF_UPTIME_MS, r->uptime_ms);
     can_bridge_put_le16(a + CAN_REPORT_OFF_LAT_ACCEL_MS2, (uint16_t)r->lat_accel_ms2);
+    can_bridge_put_le16(a + CAN_REPORT_OFF_SAMPLE_AGE_MS, r->sample_age_ms);
 }
 
-// 1 if this is a valid CANREPORT packet, 0 otherwise.
+// 1 if this is a valid CANREPORT packet of the exact wire size, 0 otherwise.
 static inline int can_bridge_decode_report(const uint8_t *pkt, size_t len, can_bridge_report_t *r)
 {
-    if (len < CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_REPORT)
+    if (len != CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_REPORT)
         return 0;
     const uint8_t *a = pkt + 4;
     r->version = a[CAN_REPORT_OFF_VERSION];
@@ -150,5 +170,6 @@ static inline int can_bridge_decode_report(const uint8_t *pkt, size_t len, can_b
     r->seq = can_bridge_get_le32(a + CAN_REPORT_OFF_SEQ);
     r->uptime_ms = can_bridge_get_le32(a + CAN_REPORT_OFF_UPTIME_MS);
     r->lat_accel_ms2 = (int16_t)can_bridge_get_le16(a + CAN_REPORT_OFF_LAT_ACCEL_MS2);
+    r->sample_age_ms = can_bridge_get_le16(a + CAN_REPORT_OFF_SAMPLE_AGE_MS);
     return r->version == CAN_REPORT_VERSION;
 }

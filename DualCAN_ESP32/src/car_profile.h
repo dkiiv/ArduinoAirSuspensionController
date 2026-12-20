@@ -33,6 +33,8 @@ typedef struct
     float speed_to_ms; // decoded speed unit -> m/s
     float wheelbase_m; // 0 = lateral acceleration disabled
     float steer_ratio; // steering wheel degrees per road-wheel degree
+    uint32_t bridge_key; // auth key presented with the bridge role (default CAN_BRIDGE_AUTH_KEY)
+    char ble_name[32];   // expected exact manifold BLE name; empty = legacy "OASMan" prefix (and exact when set)
 
     signal_def_t defs[CP_SIG_COUNT]; // unused slots have msg_id == 0xFFFFFFFF
     char names[CP_SIG_COUNT][DBC_NAME_MAX];
@@ -48,7 +50,7 @@ typedef struct
     uint32_t steer_status_ok;
 
     uint8_t gear_count;
-    uint32_t gear_raw[CP_MAX_GEAR];
+    uint64_t gear_raw[CP_MAX_GEAR];
     uint8_t gear_code[CP_MAX_GEAR]; // CAN_GEAR_* code
 
     char err[192];
@@ -59,3 +61,5 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
 
 // Map a decoded gear selector value to CAN_GEAR_* (0 = not a valid P/R/N/D position).
 uint8_t car_profile_gear(const car_profile_t *p, double decoded_gear);
+// Map the raw extracted gear selector value (before scale/offset) to CAN_GEAR_*.
+uint8_t car_profile_gear_raw(const car_profile_t *p, uint64_t raw);

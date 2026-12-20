@@ -23,6 +23,7 @@ typedef struct
 
     bool have[CP_SIG_COUNT];
     double value[CP_SIG_COUNT];
+    uint64_t raw[CP_SIG_COUNT];
     uint32_t at_ms[CP_SIG_COUNT];
 } vehicle_state_t;
 

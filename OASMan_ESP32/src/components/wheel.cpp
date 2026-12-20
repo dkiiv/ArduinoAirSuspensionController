@@ -153,7 +153,40 @@ bool Wheel::isActive()
 
 bool Wheel::initPressureGoal(int newPressure, bool onlyAirUp, std::function<void()> onComplete)
 {
+    return this->initPressureGoalInternal(newPressure, onlyAirUp, std::move(onComplete), false);
+}
 
+bool Wheel::initPressureGoal(int newPressure, std::function<void()> onComplete)
+{
+    return this->initPressureGoalInternal(newPressure, false, std::move(onComplete), false);
+}
+
+bool Wheel::initPressureGoalAuto(int newPressure, bool onlyAirUp)
+{
+    return this->initPressureGoalInternal(newPressure, onlyAirUp, nullptr, true);
+}
+
+void Wheel::cancelAutoGoalIfActive()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load() && this->goalIsAuto.load())
+        this->cancelGoalRequested.store(true);
+}
+
+void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, bool isAuto)
+{
+    this->pressureGoal = (byte)newGoal;
+    this->routineStartTime = millis();
+    this->onlyAirUp = onlyAirUp;
+    this->onPressureGoalComplete = std::move(onComplete);
+    this->goalIsAuto.store(isAuto);
+    this->cancelGoalRequested.store(false);
+    flagStartPressureGoalRoutine[thisWheelNum] = true;
+}
+
+bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, bool isAuto)
+{
+    std::lock_guard<std::mutex> lk(goalMx);
     if (newPressure > (getheightSensorMode() ? getHeightSensorMax() * 1.03f : getbagMaxPressure()))
     {
         // hardcode not to go above set psi
@@ -166,8 +199,6 @@ bool Wheel::initPressureGoal(int newPressure, bool onlyAirUp, std::function<void
         bool tankIsLowerThanBag = false;
         if (getheightSensorMode() == false)
         {
-            // it's in pressure mode, check if tank is less than whats currently in the bag and if it is then tankIsLowerThanBag is true.
-            // we don't care about the goal because we still want to try to reach the goal even if the tank isn't capable. We do care if tank is more than the bag though because if it's less than the bag then it will actually air out.
             if (getCompressor()->getTankPressure() < this->getSelectedInputValue())
             {
                 tankIsLowerThanBag = true;
@@ -175,20 +206,26 @@ bool Wheel::initPressureGoal(int newPressure, bool onlyAirUp, std::function<void
         }
         if (pressureDif < 0 || !tankIsLowerThanBag)
         {
-            this->pressureGoal = newPressure;
-            this->routineStartTime = millis();
-            this->onlyAirUp = onlyAirUp;
-            this->onPressureGoalComplete = onComplete;
-            flagStartPressureGoalRoutine[thisWheelNum] = true;
+            if (flagStartPressureGoalRoutine[thisWheelNum].load())
+            {
+                if (isAuto)
+                    return false; // automatic goal never overwrites a running goal routine
+                // Explicit user goal: cancel the running routine (closes valves) and queue this goal
+                // to start as soon as the routine exits.
+                this->pendingGoal = newPressure;
+                this->pendingOnlyAirUp = onlyAirUp;
+                this->pendingIsAuto = isAuto;
+                this->pendingOnComplete = std::move(onComplete);
+                this->pendingGoalValid = true;
+                this->cancelGoalRequested.store(true);
+                return true;
+            }
+            this->pendingGoalValid = false;
+            this->armGoalInternal(newPressure, onlyAirUp, std::move(onComplete), isAuto);
             return true;
         }
     }
     return false;
-}
-
-bool Wheel::initPressureGoal(int newPressure, std::function<void()> onComplete)
-{
-    return this->initPressureGoal(newPressure, false, onComplete);
 }
 
 // height sensor: AA-ROT-120 https://www.aliexpress.us/item/3256807527882480.html https://www.amazon.com/Height-Sensor-Suspension-Leveling-AA-ROT-120/dp/B08DJ3HX1B https://www.aliexpress.us/item/3256806751644782.html
@@ -333,6 +370,10 @@ double Wheel::waitForStableReading(int band)
         delay(1);
         this->readInputs();
         double v = this->getSelectedInputValue();
+        if (this->cancelGoalRequested.load())
+        {
+            return v; // goal cancelled (OFF / caution / replaced by user goal): stop settling
+        }
         if (fabs(v - reference) > (double)band)
         {
             reference = v; // still moving -> restart the stability window
@@ -372,12 +413,20 @@ bool Wheel::achieveFineGoal()
 
     for (;;)
     {
+        if (this->cancelGoalRequested.load())
+        {
+            return false; // cancelled
+        }
         if (millis() > this->routineStartTime + ROUTINE_TIMEOUT_MS)
         {
             return false;
         }
 
         double trueVal = this->waitForStableReading(modeTune.settleBand);
+        if (this->cancelGoalRequested.load())
+        {
+            return false;
+        }
         int err = this->pressureGoal - (int)lround(trueVal);
         if (abs(err) <= modeTune.deadband)
         {
@@ -426,8 +475,14 @@ bool Wheel::achieveFineGoal()
         (dir == FLOW_UP ? getOutSolenoid() : getInSolenoid())->close();
         bool canOpen = true;
 #if SIX_VALVE_MANIFOLD == true
+        if (dir == FLOW_DOWN)
+            getCompressor()->pauseForVent(600); // let exhaust open: pause compressor/tank hold
         canOpen = getManifold()->canOpenDirectionSixValveThreadSafe(valve);
 #endif
+        if (this->cancelGoalRequested.load())
+        {
+            return false;
+        }
         if (canOpen)
         {
             this->openValveForMs(valve, (uint32_t)burstMs);
@@ -453,12 +508,18 @@ void Wheel::goalRoutine() {
         Solenoid *valve = nullptr;
         SOLENOID_AI_INDEX aiIndex = AI_MODEL_UNDEFINED;
         bool valveWasOpened = false;
+        bool cancelled = false;
         uint8_t sampleRawBag = 0, sampleRawTank = 0; // flowing readings captured at close
 
         goalSyncJoin();
 
         for (;;)
         {
+            if (this->cancelGoalRequested.load())
+            {
+                cancelled = true;
+                break;
+            }
             const bool heightMode = getheightSensorMode();
             const ModeTuning modeTune = getModeTuning(heightMode);
 
@@ -544,6 +605,8 @@ void Wheel::goalRoutine() {
             {
                 bool canOpen = true;
 #if SIX_VALVE_MANIFOLD == true
+                if (dir == FLOW_DOWN)
+                    getCompressor()->pauseForVent(600); // let exhaust open: pause compressor/tank hold
                 canOpen = getManifold()->canOpenDirectionSixValveThreadSafe(valve);
 #endif
                 if (canOpen)
@@ -568,11 +631,13 @@ void Wheel::goalRoutine() {
         // Final cross-corner re-check: a sibling finishing later can nudge an already-done corner (through
         // the shared manifold in pressure mode, through the chassis in level mode), so with everyone idle,
         // re-read and re-correct for FINAL_RECHECK_ROUNDS synchronized rounds (a barrier per round keeps the
-        // reads clean). See AI_TRAINING.md.
+        // reads clean). See AI_TRAINING.md. Skipped when this goal was cancelled.
         const ModeTuning modeTune = getModeTuning(getheightSensorMode());
-        for (int rc = 0; rc < FINAL_RECHECK_ROUNDS; rc++)
+        for (int rc = 0; rc < FINAL_RECHECK_ROUNDS && !cancelled && !cancelGoalRequested.load(); rc++)
         {
             double trueVal = this->waitForStableReading(modeTune.settleBand);
+            if (cancelGoalRequested.load())
+                break;
             if (abs(this->pressureGoal - (int)lround(trueVal)) > modeTune.deadband)
             {
                 this->achieveFineGoal();
@@ -588,14 +653,35 @@ void Wheel::goalRoutine() {
 
         goalSyncLeave();
 
-        flagStartPressureGoalRoutine[thisWheelNum] = false;
-
-        if (this->onPressureGoalComplete)
+        bool runCb = false;
+        std::function<void()> cbToRun;
         {
-            auto cb = std::move(this->onPressureGoalComplete);
-            this->onPressureGoalComplete = nullptr;
-            cb();
+            std::lock_guard<std::mutex> lk(goalMx);
+            flagStartPressureGoalRoutine[thisWheelNum] = false;
+            const bool wasCancelled = cancelled || cancelGoalRequested.load();
+            if (!wasCancelled && this->onPressureGoalComplete)
+            {
+                cbToRun = std::move(this->onPressureGoalComplete);
+                this->onPressureGoalComplete = nullptr;
+                runCb = true;
+            }
+            else
+            {
+                this->onPressureGoalComplete = nullptr;
+            }
+            if (this->pendingGoalValid)
+            {
+                const int g = this->pendingGoal;
+                const bool oa = this->pendingOnlyAirUp;
+                const bool ia = this->pendingIsAuto;
+                auto cb = std::move(this->pendingOnComplete);
+                this->pendingGoalValid = false;
+                this->armGoalInternal(g, oa, std::move(cb), ia);
+            }
         }
+        // Run the completion callback outside the lock (it may itself call initPressureGoal).
+        if (runCb && cbToRun)
+            cbToRun();
     }
 }
 
@@ -671,6 +757,13 @@ void Wheel::heightsensorlessLevelling() {
     // NOTE: height-sensor mode already levels directly, so this only applies in pressure mode.
     if (getsensorlessLeveling() && !getheightSensorMode())
     {
+        // Never run automatic sensorless leveling while the vehicle is OFF (no valve activity OFF),
+        // even if the e-brake / parking heuristic would call it parked.
+        if (!isVehicleInUse())
+        {
+            this->slParkedSince = millis();
+            return;
+        }
         // CAN bridge lost/stale: never assume the car is parked on untrusted data (this routine can
         // air out). Hold off until the bridge data is healthy again.
         if (vehicleSignalsCanCaution())

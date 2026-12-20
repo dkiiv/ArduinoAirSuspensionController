@@ -18,3 +18,7 @@ bool heightHoldEnabled();
 // loadProfileAirUp() hook: while parked on an accepted ground twist, add the twist offsets to the
 // explicit preset goals so changing preset doesn't level the twist away. Returns true if adjusted.
 bool heightHoldAdjustPresetGoals(int goals[4]);
+
+// Cancel any height-hold (automatic) goal routine currently running on the wheels. Explicit user
+// goals are untouched. Called on OFF / CAUTION and before an explicit preset load.
+void heightHoldCancelAutoGoals();
