@@ -378,34 +378,52 @@ static void test_min_ride_floor(void)
 
 static void test_thermal_and_unload(void)
 {
-    printf("above target: hold thermal expansion, vent when unloaded\n");
+    printf("above target: vent whenever height is high; pressure rise alone ignored\n");
     Sim s;
     s.run(22); // refs at 50 % / 85 psi
+
+    // Pressure up without a height change (thermal, no height effect): nothing to do.
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.pressure[i] = 95.0f;
+    s.run(4);
+    check(!Sim::anyWant(s.last), "pressure rise without height change: no vent, no fill");
+
+    // Height + pressure both up (thermal expansion raising the car): vent back to target.
     for (int i = 0; i < HH_CORNERS; i++)
     {
         s.in.height[i] = 54.0f;
-        s.in.pressure[i] = 92.0f; // heat: height + pressure up
+        s.in.pressure[i] = 92.0f;
     }
-    s.tick();
-    check(!Sim::anyWant(s.last), "hot bags (height up + pressure up): hold, no vent");
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        s.in.height[i] = 54.0f;
-        s.in.pressure[i] = 80.0f; // unloaded: height up, pressure down
-    }
-    bool sawVent = false;
+    bool sawThermalVent = false;
     HeightHoldOutputs hit = {};
-    for (int i = 0; i < 8 && !sawVent; i++)
+    for (int i = 0; i < 8 && !sawThermalVent; i++)
     {
         s.tick();
         if (s.last.want[0])
         {
-            sawVent = true;
+            sawThermalVent = true;
             hit = s.last;
         }
     }
-    check(sawVent && hit.goal[0] == 50 && hit.reason[0] == HH_REASON_HIGH,
-          "unloaded (height up, pressure not up) -> vent to target");
+    check(sawThermalVent && hit.goal[0] == 50 && hit.reason[0] == HH_REASON_HIGH,
+          "hot bags (height up + pressure up): vent to target");
+
+    // Fresh sim for unload: height up, pressure down -> vent to target.
+    Sim u;
+    u.run(22);
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        u.in.height[i] = 54.0f;
+        u.in.pressure[i] = 80.0f;
+    }
+    bool sawUnloadVent = false;
+    for (int i = 0; i < 8 && !sawUnloadVent; i++)
+    {
+        u.tick();
+        if (u.last.want[0] && u.last.goal[0] == 50 && u.last.reason[0] == HH_REASON_HIGH)
+            sawUnloadVent = true;
+    }
+    check(sawUnloadVent, "unloaded (height up, pressure not up): vent to target");
 }
 
 static void test_active_and_cooldown(void)

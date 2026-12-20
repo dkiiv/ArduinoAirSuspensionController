@@ -58,8 +58,9 @@ lifecycle behaviour. Automatic air-up, height holding and the compressor use the
   classified `leak`, noted (`HEIGHTHOLD: leak/sag noted ...`), and filled back to target while ON.
 - **Min-ride hard floor:** any corner below its calibrated min ride − 1 % is filled to its target
   immediately (raw reading, no filter/cooldown), while ON.
-- **Above target:** vent to target only when pressure did not rise with the height; if both height and
-  pressure rose (solar/thermal expansion) the bag is held, not vented.
+- **Above target:** height is the control variable — any corner above target by more than the deadband
+  is vented back to target, whether the excess height came from thermal expansion, unloading or
+  anything else. Pressure rising without a height change causes no vent and no fill.
 - **Preset change while parked on a twist:** `loadProfileAirUp()` calls
   `heightHoldAdjustPresetGoals()` so the explicit goals go to `preset ± twist` (preserves the twist).
 - **Settling/cooldown:** waits for all wheels idle + 1.2 s grace; 2.5 s cooldown between automatic
@@ -123,12 +124,13 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **47/47** checks over 13 scenarios:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **48/48** checks over 13 scenarios:
   flat hold; load detection (pressure up) -> fill; load while off (not a leak, no air, fixed on ON);
   leak while off (noted, no air, lifted on ON; in-flight goal not a false leak; below min ride noted);
   twist parking (accepted, held, load corrected to preset+twist); twist + plane low (twist accepted,
   plane raised to preset+twist); preset change while driving; preset change while parked on twist;
-  driving hold; min-ride floor; thermal hold vs unload vent; activity/cooldown; disabled.
+  driving hold; min-ride floor; above-target venting (pressure rise alone ignored, height+pressure
+  rise vented, unload vented); activity/cooldown; disabled.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included.
 
 ## Open / limits

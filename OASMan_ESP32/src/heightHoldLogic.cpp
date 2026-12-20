@@ -427,16 +427,12 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         }
         else if (err[i] > db)
         {
-            // Vent when above target, but not when pressure rose with the height (thermal expansion /
-            // air gain) while parked: that is held, not vented.
-            const bool pressureRose = haveRef_ && in.pressure[i] > refP_[i] + HH_LOAD_PRESSURE_RISE;
-            if (!pressureRose)
-            {
-                out.want[i] = true;
-                out.goal[i] = (int)lroundf(tgt[i]);
-                out.reason[i] = presetBypass ? HH_REASON_PRESET : HH_REASON_HIGH;
-                any = true;
-            }
+            // Height is the control variable: above target (thermal expansion, unload, anything)
+            // always vent back to target. Pressure rising without a height change is ignored.
+            out.want[i] = true;
+            out.goal[i] = (int)lroundf(tgt[i]);
+            out.reason[i] = presetBypass ? HH_REASON_PRESET : HH_REASON_HIGH;
+            any = true;
         }
     }
 
