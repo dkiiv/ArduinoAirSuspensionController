@@ -33,7 +33,15 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs);
 void vehicleSignalsOnBridgeDisconnect(uint32_t nowMs);
 
 // ---- Any task
-// true = a fresh report is available (age <= CAN_BRIDGE_REPORT_STALE_MS); fills *out.
+// true = a fresh report is available from the connected bridge (age <= CAN_BRIDGE_REPORT_STALE_MS
+// and the report sequence is still advancing); fills *out.
 bool vehicleSignalsGet(VehicleSignals &out);
 // true = bridge connected, fresh report, car awake.
 bool vehicleSignalsAwake();
+// Side-of-caution flag for automatic control: true once a CAN bridge has been seen and its data
+// can no longer be trusted (link lost/disconnected, report stale or sequence frozen, or the car is
+// CAN-awake but the speed signal is invalid). False when no bridge is present on this car at all.
+bool vehicleSignalsCanCaution();
+// true = a bridge authenticated or reported within the last withinMs (used to keep the manifold
+// from treating a brief link drop as "vehicle off").
+bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs);

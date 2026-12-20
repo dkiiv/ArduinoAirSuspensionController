@@ -671,6 +671,13 @@ void Wheel::heightsensorlessLevelling() {
     // NOTE: height-sensor mode already levels directly, so this only applies in pressure mode.
     if (getsensorlessLeveling() && !getheightSensorMode())
     {
+        // CAN bridge lost/stale: never assume the car is parked on untrusted data (this routine can
+        // air out). Hold off until the bridge data is healthy again.
+        if (vehicleSignalsCanCaution())
+        {
+            this->slParkedSince = millis();
+            return;
+        }
         float current = this->getSelectedInputValue();
 
         // Two independent gates must BOTH be satisfied before acting:

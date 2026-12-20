@@ -27,6 +27,7 @@ enum HhState : uint8_t
     HH_OFF = 0,
     HH_PARKED = 1,
     HH_DRIVING = 2,
+    HH_CAUTION = 3, // CAN bridge data was present and is now lost/stale: no auto vent, min-ride lift only
 };
 
 enum HhReason : uint8_t
@@ -67,6 +68,7 @@ struct HeightHoldInputs
     bool inUse;     // vehicle ON: phone app connected OR gear != P OR speed > 0 (or ACC wire builds)
     bool speedValid; // CAN bridge speed fresh
     float speedMs;
+    bool canCaution; // CAN bridge seen before but data is lost/stale/incomplete -> side of caution
     bool anyActive; // any wheel valve open or goal routine running (incl. a batch this controller started)
     float height[HH_CORNERS];       // height sensor %, calibrated
     float pressure[HH_CORNERS];     // bag pressure psi

@@ -82,6 +82,7 @@ void heightHoldLoop()
     }
     in.anyActive = isAnyWheelActive();
     in.heightMax = getHeightSensorMax();
+    in.canCaution = vehicleSignalsCanCaution();
     const ProfileRaw preset = readProfile(getActiveProfileIndex());
     for (int i = 0; i < HH_CORNERS; i++)
     {
@@ -110,9 +111,12 @@ void heightHoldLoop()
     }
     if (out.state != s_lastState)
     {
-        Serial.printf("HEIGHTHOLD: %s (vehicle %s, twist=%.1f%s)\n",
-                      out.state == HH_DRIVING ? "DRIVING" : (out.state == HH_PARKED ? "PARKED" : "OFF"),
-                      in.inUse ? "ON" : "OFF", s_logic.twist(), s_logic.twistValid() ? "" : " (none)");
+        const char *st = out.state == HH_DRIVING ? "DRIVING"
+                         : out.state == HH_CAUTION ? "CAUTION (CAN lost: no auto vent, min-ride lift only)"
+                         : out.state == HH_PARKED  ? "PARKED"
+                                                   : "OFF";
+        Serial.printf("HEIGHTHOLD: %s (vehicle %s, twist=%.1f%s)\n", st, in.inUse ? "ON" : "OFF",
+                      s_logic.twist(), s_logic.twistValid() ? "" : " (none)");
         s_lastState = out.state;
     }
 

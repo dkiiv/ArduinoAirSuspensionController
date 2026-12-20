@@ -94,4 +94,5 @@ void setupWheelLockSem();
 extern Manifold *getManifold(); // defined in airSuspensionUtil.h
 extern bool isVehicleOn();      // defined in airSuspensionUtil.h
 extern bool isVehicleInUse();   // defined in airSuspensionUtil.h
+extern bool vehicleSignalsCanCaution(); // defined in vehicleSignals.h
 #endif

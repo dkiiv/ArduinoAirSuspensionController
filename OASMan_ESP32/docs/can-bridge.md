@@ -49,6 +49,19 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   valid, BUS0/1 alive), gear (1=P..4=D), speed 0.01 m/s, steering 0.1 deg, seq/uptime ms, lateral
   acceleration 0.01 m/s² at byte offset 16. Decoded and validated in `vehicleSignals.cpp`; values older
   than 1 s are ignored.
+- **Freshness / bridge still there:** only the authenticated bridge-role client's CANREPORT is accepted.
+  `vehicleSignalsGet()` requires the bridge connected flag, report age ≤ `CAN_BRIDGE_REPORT_STALE_MS`
+  (1 s; bridge sends at 10 Hz) **and** the report `seq` to keep advancing (a frozen/repeated report is
+  stale even if packets still arrive). BLE disconnect fires `vehicleSignalsOnBridgeDisconnect()` which
+  drops the cached report and clears the connected flag. Bridge-side, each signal is only flagged valid
+  for 1 s after its decoded CAN frame (bus alive 1 s, awake 3 s), so the manifold trusts the bridge's
+  per-signal validity rather than the last decoded value.
+- **Bridge loss = side of caution:** `vehicleSignalsCanCaution()` is true once a bridge has been seen and
+  its data is now missing/stale/frozen, or CAN is awake while speed is invalid. The height-hold controller
+  then enters CAUTION (no auto vent, no twist adoption, min-ride lift only — see `docs/height-hold.md`),
+  pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on for a 60 s grace
+  after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
+  air-out-on-shutoff from a lost bridge).
 
 ## Vehicle-on semantics
 
@@ -91,6 +104,8 @@ log on the bridge side and the on-car validation checklist.
   steering validity/status gates; lateral acceleration formula + disabled geometry; wrong-bus/unknown
   ID/short frame rejection; staleness, awake/bus-alive; CANREPORT v2 packet round-trip incl. lateral
   accel; bridge auth role byte).
+- `OASMan_ESP32/test/run_tests.sh`: 53/53 checks over 14 scenarios for the height-hold controller (incl.
+  CAN-loss CAUTION: no vent, min-ride lift only, resumes on fresh data); see `docs/height-hold.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~678 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build on this branch.

@@ -401,8 +401,10 @@ void accessoryWireLoop()
     // (bench / phone-only builds): legacy behaviour, an authenticated BLE phone/UI client = vehicle on.
     {
         bool vehicleOnSource;
-        if (vehicleSignalsBridgeConnected())
+        if (vehicleSignalsBridgeConnected() && !vehicleSignalsCanCaution())
             vehicleOnSource = vehicleSignalsAwake();
+        else if (vehicleSignalsBridgeConnected() || vehicleSignalsBridgeSeenRecently(60000))
+            vehicleOnSource = true; // bridge link lost/stale: side of caution, don't treat it as vehicle-off
         else
             vehicleOnSource = getBLEConnectedClientCount() > 0;
         sampleReading(vehicleOn, vehicleOnSource, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);

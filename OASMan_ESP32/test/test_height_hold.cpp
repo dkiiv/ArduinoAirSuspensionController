@@ -452,6 +452,71 @@ static void test_active_and_cooldown(void)
     check(!Sim::anyWant(m.last), "grace period after activity ends");
 }
 
+static void test_can_caution(void)
+{
+    printf("CAN bridge lost: caution (no auto vent, min-ride lift only)\n");
+    Sim s;
+    s.run(22);
+    s.in.speedMs = 20.0f;
+    s.run(15);
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.height[i] = 56.0f; // high while driving
+    s.in.canCaution = true;     // bridge dropped
+    bool sawWant = false;
+    for (int i = 0; i < 20; i++)
+    {
+        s.tick();
+        sawWant |= Sim::anyWant(s.last);
+    }
+    check(s.last.state == HH_CAUTION, "state CAUTION when CAN data is lost");
+    check(!sawWant, "no automatic correction (no vent) while in caution");
+    s.in.height[2] = 18.0f; // below min ride 20
+    bool lifted = false;
+    int goal = -1;
+    for (int i = 0; i < 12 && !lifted; i++)
+    {
+        s.tick();
+        if (s.last.want[2])
+        {
+            lifted = true;
+            goal = s.last.goal[2];
+        }
+    }
+    check(lifted && goal == 50, "min-ride floor still lifts in caution (air up only)");
+    // CAN data returns: normal driving hold resumes
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.height[i] = 45.0f;
+    s.in.speedMs = 20.0f;
+    s.in.canCaution = false;
+    s.in.anyActive = true;
+    s.tick();
+    s.in.anyActive = false;
+    bool resumed = false;
+    for (int i = 0; i < 50 && !resumed; i++)
+    {
+        s.tick();
+        if (s.last.want[0] && s.last.want[1] && s.last.want[2] && s.last.want[3])
+            resumed = true;
+    }
+    check(resumed && s.last.state == HH_DRIVING, "driving hold resumes after CAN returns");
+
+    // Caution on a twisted pattern: no twist adoption and no corrections
+    Sim t;
+    t.in.canCaution = true;
+    t.in.height[0] = 45.0f;
+    t.in.height[3] = 45.0f;
+    t.in.height[1] = 55.0f;
+    t.in.height[2] = 55.0f;
+    bool sawParkedWant = false;
+    for (int i = 0; i < 25; i++)
+    {
+        t.tick();
+        sawParkedWant |= Sim::anyWant(t.last);
+    }
+    check(t.last.state == HH_CAUTION && !t.logic.twistValid() && !sawParkedWant,
+          "caution does not adopt twist or correct on untrusted data");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -476,6 +541,7 @@ int main(void)
     test_min_ride_floor();
     test_thermal_and_unload();
     test_active_and_cooldown();
+    test_can_caution();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

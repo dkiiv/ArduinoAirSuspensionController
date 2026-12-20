@@ -115,6 +115,45 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     }
     hfAt_ = in.nowMs;
 
+    // ---- CAN bridge lost / stale while the car is in use: side of caution ----
+    // The bridge was providing speed/gear and that data is gone (or CAN is awake but speed is
+    // invalid). Never vent / never assume it is safe to air down: freeze automatic leveling and only
+    // keep the hard min-ride floor (air up). Twist is not re-measured on untrusted data.
+    if (in.canCaution && in.inUse)
+    {
+        out.state = HH_CAUTION;
+        for (int i = 0; i < HH_CORNERS; i++)
+            out.leakNoted[i] = leak_[i];
+        if (in.anyActive)
+        {
+            lastActiveAt_ = in.nowMs;
+            everActive_ = true;
+            return;
+        }
+        if (everActive_ && in.nowMs - lastActiveAt_ < HH_ACTIVE_GRACE_MS)
+            return;
+        bool anyCautionFill = false;
+        for (int i = 0; i < HH_CORNERS; i++)
+        {
+            if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
+            {
+                out.want[i] = true;
+                out.goal[i] = (int)lroundf(cornerTarget(i));
+                out.reason[i] = HH_REASON_MIN_RIDE;
+                anyCautionFill = true;
+            }
+        }
+        if (anyCautionFill)
+        {
+            lastActionAt_ = in.nowMs;
+            everAction_ = true;
+        }
+        stable_ = false;
+        stableSince_ = 0;
+        haveRef_ = false; // references are not trustworthy across a CAN gap
+        return;
+    }
+
     // ---- driving vs parked (CAN speed when available; otherwise stay parked) ----
     if (in.speedValid)
     {

@@ -41,6 +41,27 @@ lifecycle behaviour. Automatic air-up, height holding and the compressor use the
   (`HEIGHTHOLD: leak/sag noted on <corner>`). A load while off (height down **and** pressure up) is not
   a leak and is still not aired.
 
+### CAUTION (CAN bridge data was present and is now lost / stale / untrustworthy)
+`vehicleSignalsCanCaution()` becomes true once a bridge has been seen and any of these hold: the BLE link
+is disconnected, the last CANREPORT is older than 1 s, the report sequence stopped advancing, or the car
+is CAN-awake but the speed signal is invalid. While in use, the controller then operates on the side of
+caution:
+
+- **Never vents and makes no hold corrections** — it does not assume the car is parked/moving and never
+  airs down on untrusted data.
+- **No twist adoption** — targets keep the last accepted twist state.
+- **Only the hard min-ride floor lifts** (air up) to the current target; nothing else moves.
+- Pressure/moving references are dropped (`haveRef_ = false`); the state resumes normal PARKED/DRIVING
+  logic automatically when a fresh, valid CAN report returns.
+- Serial: `HEIGHTHOLD: CAUTION (CAN lost: no auto vent, min-ride lift only)`.
+
+CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
+CANREPORT with an advancing seq, manifold rejects reports older than 1 s or with a frozen seq, and only
+accepts CANREPORT from the authenticated bridge-role client. On bridge loss:
+`accessoryWireLoop()` does not treat the car as "off" for 60 s (`vehicleSignalsBridgeSeenRecently`) so no
+shutdown/air-out-on-shutoff is triggered by a dropped link, and pressure-mode `heightsensorlessLevelling()`
+is paused while caution is active.
+
 ### PARKED (vehicle ON, not moving or no speed signal)
 - **Twist acceptance (uneven ground):** after a stop (2.5 s at < 0.2 m/s) or on first wake, the
   diagonal height pattern is measured after a 1.5 s settle:
@@ -124,13 +145,14 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **48/48** checks over 13 scenarios:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **53/53** checks over 14 scenarios:
   flat hold; load detection (pressure up) -> fill; load while off (not a leak, no air, fixed on ON);
   leak while off (noted, no air, lifted on ON; in-flight goal not a false leak; below min ride noted);
   twist parking (accepted, held, load corrected to preset+twist); twist + plane low (twist accepted,
   plane raised to preset+twist); preset change while driving; preset change while parked on twist;
   driving hold; min-ride floor; above-target venting (pressure rise alone ignored, height+pressure
-  rise vented, unload vented); activity/cooldown; disabled.
+  rise vented, unload vented); activity/cooldown; CAN bridge lost -> caution (no vent, min-ride lift
+  only, no twist adoption, resumes on return); disabled.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included.
 
 ## Open / limits
