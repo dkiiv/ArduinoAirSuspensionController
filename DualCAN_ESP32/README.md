@@ -48,9 +48,13 @@ No DBC handling exists in the manifold firmware — the DBC lives only on the Du
 | Bitrate | `bitrate_kbps` from `profile.cfg` (Tesla: 500), applied to both buses at boot |
 | Power | 9-58 V via the Molex harness connector (same harness family as Enhauto / S3XY) |
 
-A DBC file does not say which physical bus a message is on; that is what the `,0` / `,1` bus suffix in
-`profile.cfg` sets (`any` accepts either bus). Both buses are needed for the Tesla signals: speed and gear
-are on VehicleCAN, steering is on ChassisCAN. Confirm the harness exposes both CAN pairs before installing.
+A DBC file does not say which physical bus a message is on; that is what the `,0` / `,1` suffix in
+`profile.cfg` sets (an optional `any` accepts either bus). In the shipped Tesla profile every signal has
+an explicit bus: `speed=DI_vehicleSpeed,0`, `gear=DI_gear,0` (CAN0 = VehicleCAN) and
+`steering=SCCM_steeringAngle,1` plus its validity/status gates (CAN1 = ChassisCAN). `any` is only an
+option for other cars when you don't know which bus carries a signal — see
+`test/fixtures/generic/profile.cfg` (`steering=SteeringAngle,any`). Both buses are needed for the Tesla
+signals. Confirm the harness exposes both CAN pairs before installing.
 
 ## Decoded Tesla Model 3 / Y signals (from `dbc/tesla_model3_party.dbc`)
 
