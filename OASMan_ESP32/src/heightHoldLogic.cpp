@@ -268,15 +268,17 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             for (int i = 0; i < HH_CORNERS; i++)
                 e[i] = in.height[i] - preset_[i];
             const float eTw = (e[0] + e[3] - e[1] - e[2]) / 4.0f;
+            const float plane = (e[0] + e[1] + e[2] + e[3]) / 4.0f;
             float residMax = 0.0f;
             for (int i = 0; i < HH_CORNERS; i++)
             {
-                const float r = fabsf(e[i] - twistSign(i) * eTw);
+                const float r = fabsf(e[i] - plane - twistSign(i) * eTw);
                 if (r > residMax)
                     residMax = r;
             }
-            // Accept it as ground twist only if the pattern is predominantly diagonal; a single corner
-            // drop (leak) or one-axle drop (load) has a large residual and stays a correctable error.
+            // Accept it as ground twist only if the pattern is predominantly diagonal once the plane
+            // offset is removed; a single corner drop (leak) or one-axle drop (load) has a large
+            // residual and stays a correctable error. Any plane offset is still corrected afterwards.
             if (fabsf(eTw) > 1.0f && residMax <= HH_TWIST_ACCEPT)
             {
                 twistW_ = eTw;
@@ -376,10 +378,11 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     // pattern is purely diagonal and pressures do not indicate a load.
     {
         const float eTw = (err[0] + err[3] - err[1] - err[2]) / 4.0f;
+        const float plane = (err[0] + err[1] + err[2] + err[3]) / 4.0f;
         float residMax = 0.0f;
         for (int i = 0; i < HH_CORNERS; i++)
         {
-            const float r = fabsf(err[i] - twistSign(i) * eTw);
+            const float r = fabsf(err[i] - plane - twistSign(i) * eTw);
             if (r > residMax)
                 residMax = r;
         }

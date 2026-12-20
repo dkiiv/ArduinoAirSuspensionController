@@ -260,6 +260,35 @@ static void test_twist_parking(void)
     check(!Sim::anyWant(s.last) && s.last.state == HH_PARKED, "twisted spot held after refill");
 }
 
+static void test_twist_plus_plane(void)
+{
+    printf("twisted spot AND plane low: accept twist, correct plane\n");
+    Sim s;
+    s.run(22);
+    s.in.speedMs = 10.0f;
+    s.run(10);
+    s.in.speedMs = 0.0f;
+    // -5 % twist plus the whole car 6 % below the preset plane
+    s.in.height[0] = 39.0f; // FP target 45
+    s.in.height[3] = 39.0f; // RD target 45
+    s.in.height[1] = 49.0f; // RP target 55
+    s.in.height[2] = 49.0f; // FD target 55
+    bool saw = false;
+    HeightHoldOutputs hit = {};
+    for (int i = 0; i < 40 && !saw; i++)
+    {
+        s.tick();
+        if (s.last.want[0] && s.last.want[1] && s.last.want[2] && s.last.want[3])
+        {
+            saw = true;
+            hit = s.last;
+        }
+    }
+    check(s.logic.twistValid() && near(s.logic.twist(), -5.0f), "twist accepted even with a plane offset");
+    check(saw && hit.goal[0] == 45 && hit.goal[1] == 55 && hit.goal[2] == 55 && hit.goal[3] == 45,
+          "plane raised to preset + twist targets (no pure leveling)");
+}
+
 static void test_preset_while_driving(void)
 {
     printf("preset change while driving\n");
@@ -422,6 +451,7 @@ int main(void)
     test_leak_while_off();
     test_load_while_off();
     test_twist_parking();
+    test_twist_plus_plane();
     test_preset_while_driving();
     test_preset_while_parked_on_twist();
     test_driving_hold();

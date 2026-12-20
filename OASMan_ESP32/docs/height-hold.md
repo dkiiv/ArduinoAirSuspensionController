@@ -45,7 +45,8 @@ lifecycle behaviour. Automatic air-up, height holding and the compressor use the
 - **Twist acceptance (uneven ground):** after a stop (2.5 s at < 0.2 m/s) or on first wake, the
   diagonal height pattern is measured after a 1.5 s settle:
   `twist = ((h_FP + h_RD) - (h_RP + h_FD)) / 4` and accepted when the pattern is predominantly diagonal
-  (residual after removing twist ≤ 2.5 %). Each corner's target becomes `preset ± twist` (FP/RD `+twist`,
+  (residual after removing the plane and twist ≤ 2.5 %, so a plane offset does not stop twist
+  acceptance). Each corner's target becomes `preset ± twist` (FP/RD `+twist`,
   RP/FD `-twist`), so a slanted driveway spot that leaves FL+RR uncompressed and FR+RL compressed is
   held as-is: only the plane height is controlled. A single-corner drop (leak) or axle drop (load) has a
   large residual and is **not** swallowed as twist; it is corrected.
@@ -122,12 +123,12 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **45/45** checks over 12 scenarios:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **47/47** checks over 13 scenarios:
   flat hold; load detection (pressure up) -> fill; load while off (not a leak, no air, fixed on ON);
   leak while off (noted, no air, lifted on ON; in-flight goal not a false leak; below min ride noted);
-  twist parking (accepted, held, load corrected to preset+twist); preset change while driving; preset
-  change while parked on twist; driving hold; min-ride floor; thermal hold vs unload vent;
-  activity/cooldown; disabled.
+  twist parking (accepted, held, load corrected to preset+twist); twist + plane low (twist accepted,
+  plane raised to preset+twist); preset change while driving; preset change while parked on twist;
+  driving hold; min-ride floor; thermal hold vs unload vent; activity/cooldown; disabled.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included.
 
 ## Open / limits
