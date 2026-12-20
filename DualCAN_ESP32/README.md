@@ -1,44 +1,161 @@
 # DualCAN_ESP32 — CAN → BLE bridge for the OASMan manifold
 
 Replacement firmware for the **ESP32-DualCAN** board (github.com/opencartools/ESP32-DualCAN, "Dorky
-Commander"): a read-only dual-CAN node that decodes labelled vehicle signals and streams them to the
-OASMan air-suspension manifold over BLE. It never transmits CAN frames.
+Commander"): a read-only dual-CAN node that decodes labelled vehicle signals from a **DBC file** and
+streams them to the OASMan air-suspension manifold over BLE. It never transmits CAN frames.
 
 - **Hardware only** comes from opencartools/ESP32-DualCAN (schematic, PCB, case; CERN-OHL-W). All firmware
   here is new and lives in this repository (GPLv3, like the manifold firmware). The manifold's antenna is
   the same BLE link the phone app uses; the bridge is a second, distinct client role.
-- **Universal decoder, Tesla profile built in for now.** Every signal is a table entry
-  (`signal_decode.h`, `tesla_model3_profile.c`): bus, message ID, DBC start bit / length, byte order,
-  scaling, SNA raw value and plausibility window. The built-in profile is Tesla Model 3 / Y (2025 Highland)
-  from the 2026.05 DBCs shipped in ESP32-DualCAN (`dbc/Model3_VEH.dbc` = CAN0, `dbc/Model3_CH.dbc` = CAN1).
-  The next step is loading a compact table built from an uploaded `.dbc` file (same structs), so a new car
-  needs no firmware change.
+- **Universal decoder, DBC-driven.** The firmware contains no car-specific tables. A small **car profile**
+  (`dbc/profile.cfg`) names the DBC file and maps its signals to the bridge's labelled roles (speed, gear,
+  steering angle). The DBC itself (`BO_` / `SG_` / `VAL_` lines) supplies message IDs, bit positions, byte
+  order, scaling, SNA raw values and gear value tables. **To change cars you edit files in `dbc/` and
+  flash the data partition — no firmware change or recompile.**
+- **Tesla Model 3 / Y profile included for now**: the comma.ai opendbc
+  [`tesla_model3_party.dbc`](https://github.com/commaai/opendbc/blob/master/opendbc/dbc/tesla_model3_party.dbc)
+  is shipped verbatim in `dbc/tesla_model3_party.dbc` (MIT, © comma.ai) and selected by `dbc/profile.cfg`.
+
+## Where the DBC goes (and how to flash it)
+
+Everything car-specific lives in **`DualCAN_ESP32/dbc/`**:
+
+```
+DualCAN_ESP32/dbc/
+├── profile.cfg              ← selects the DBC + says which DBC signal is speed / gear / steering + car geometry
+└── tesla_model3_party.dbc   ← comma.ai opendbc Tesla Model 3 / Y DBC (plain .dbc, unmodified)
+```
+
+The folder is the PlatformIO data directory (`data_dir = dbc` in `platformio.ini`). It is flashed into the
+board's SPIFFS partition (`spiffs`, 0x210000, 1.875 MB) as a filesystem image; at boot the firmware mounts
+`/spiffs` and loads `/spiffs/profile.cfg` and the DBC file it names:
+
+```bash
+cd DualCAN_ESP32
+pio run -e esp32-c6 -t upload     # firmware (once, or when the firmware changes)
+pio run -e esp32-c6 -t uploadfs   # profile.cfg + *.dbc -> SPIFFS partition (whenever the car config changes)
+pio run -e esp32-c6 -t upload -t uploadfs   # both in one go
+```
+
+No DBC handling exists in the manifold firmware — the DBC lives only on the DualCAN board.
 
 ## Hardware / wiring
 
 | | ESP32-C6-Zero + 2x TCAN1044 (stock ESP32-DualCAN board) |
 |---|---|
-| CAN0 | TX GPIO2, RX GPIO1, STB GPIO19 — Tesla **VehicleCAN** (DI_speed, DI_systemStatus) |
-| CAN1 | TX GPIO4, RX GPIO3, STB GPIO18 — Tesla **ChassisCAN** (SCCM_steeringAngleSensor) |
-| Bitrate | 500 kbit/s (both buses) |
+| CAN0 | TX GPIO2, RX GPIO1, STB GPIO19 — Tesla **VehicleCAN** (`DI_speed`, `DI_systemStatus`) |
+| CAN1 | TX GPIO4, RX GPIO3, STB GPIO18 — Tesla **ChassisCAN** (`SCCM_steeringAngleSensor`) |
+| Bitrate | `bitrate_kbps` from `profile.cfg` (Tesla: 500), applied to both buses at boot |
 | Power | 9-58 V via the Molex harness connector (same harness family as Enhauto / S3XY) |
 
-Both buses are needed for the three signals (speed+gear on VehicleCAN, steering on ChassisCAN). Confirm the
-harness exposes both CAN pairs before installing.
+A DBC file does not say which physical bus a message is on; that is what the `,0` / `,1` bus suffix in
+`profile.cfg` sets (`any` accepts either bus). Both buses are needed for the Tesla signals: speed and gear
+are on VehicleCAN, steering is on ChassisCAN. Confirm the harness exposes both CAN pairs before installing.
 
-## Decoded Tesla Model 3 signals (sourced from the bundled 2026.05 DBCs)
+## Decoded Tesla Model 3 / Y signals (from `dbc/tesla_model3_party.dbc`)
 
-| Label | DBC signal | Bus / ID | Layout | Notes |
+| Role | DBC signal | Bus / ID | Layout (from the DBC) | Notes |
 |---|---|---|---|---|
-| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 43\|13 @1+ (0.08, -40) km/h | SNA raw 8191, plausible 0-300 km/h; sent as 0.01 m/s |
-| gear | `DI_gear` | 0 / 0x118 (280) | 21\|3 @1+ (1, 0) | 1=P 2=R 3=N 4=D; 0/7 rejected |
-| steering | `SCCM_steeringAngle` | 1 / 0x129 (297) | 16\|14 @1+ (0.1, -819.2) deg | SNA 16383; only valid when `SCCM_steeringAngleValidity` (30\|2) == 1 and `SCCM_steeringAngleSensorStatus` (14\|2) == 0 |
+| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 12\|12 @1+ (0.08, -40) kph, range -40..285 | SNA raw 4095; negative values rejected; sent as 0.01 m/s |
+| gear | `DI_gear` | 0 / 0x118 (280) | 21\|3 @1+ (1, 0), range 0..7 | `VAL_`: 1=P 2=R 3=N 4=D; 0=INVALID, 7=SNA |
+| steering | `SCCM_steeringAngle` | 1 / 0x129 (297) | 16\|14 @1+ (0.1, -819.2) deg, range -819.2..819 | only valid when `SCCM_steeringAngleValidity` (30\|2) == 1 and `SCCM_steeringAngleSensorStatus` (14\|2) == 0 |
 
-Note: newer cars use the 13-bit `DI_vehicleSpeed` at bit 43; older DBCs (e.g. opendbc's
-`tesla_model3_party.dbc`) have a 12-bit field at bit 12. If `spd` stays invalid in the car log while driving,
-the car has the older layout: edit `src/tesla_model3_profile.c` (or wait for the DBC upload path). The
-manifold diag build prints a `VEH` line every second once the bridge is connected, which is the quickest way
-to confirm speed/gear/steering against the car.
+The DBC's `VAL_` table drives the gear mapping (1→P, 2→R, 3→N, 4→D); `0`/`7` never become a gear
+position. Steering has no SNA entry in the opendbc DBC; raw 16383 decodes to 819.1° which is outside the
+DBC range and is rejected. Validity has `VAL_` 3="SNA" so raw 3 is rejected too.
+
+> Note: this replaces the earlier built-in profile, which used the 2026.05 ESP32-DualCAN DBCs
+> (`DI_vehicleSpeed` was 43|13 there). The opendbc layout above is what the firmware now uses. If a car
+> turns out to speak a different layout, drop that DBC in `dbc/` and point `profile.cfg` at it — no
+> firmware change. Watch the `flags=` value in the serial log (below) to see which signals are valid.
+
+## Using another car (other makes / models)
+
+The decoder is generic. To add a car:
+
+1. **Get a `.dbc` for the car** (e.g. from [comma.ai opendbc](https://github.com/commaai/opendbc/tree/master/opendbc/dbc)
+   or the manufacturer's/community DBC). Copy it into `DualCAN_ESP32/dbc/`. You can keep several DBC files
+   there; `profile.cfg` selects one.
+2. **Edit `DualCAN_ESP32/dbc/profile.cfg`** (same folder). Full example with every key:
+
+   ```ini
+   dbc=mycar.dbc                 # DBC file in this folder (required)
+   bitrate_kbps=500              # 125, 250, 500 or 1000 (default 500); both buses use it
+   speed=VehicleSpeed,0          # <DBC signal name>,<bus>   bus 0, 1, or "any"
+   speed_unit=mph                # kph (default), mph, or ms (m/s) — the unit the DBC scale produces
+   gear=GearPosition,0           # optional; P/R/N/D from the DBC VAL_ table or gear_map
+   gear_map=1:P,2:R,3:N,4:D      # optional; only needed if the DBC has no P/R/N/D VAL_ texts
+   steering=SteeringAngle,any    # optional; steering wheel angle in degrees (signed)
+   steering_validity=SteerValid,0
+   steering_validity_ok=1        # value that means VALID (default 1)
+   steering_status=SteerStatus,0
+   steering_status_ok=0          # value that means OK (default 0)
+   wheelbase_m=2.875             # metres; 0 disables lateral acceleration
+   steer_ratio=12.0              # steering wheel degrees per road-wheel degree (1.0 = DBC is road-wheel angle)
+   ```
+
+   Rules and limits of the profile/DBC support:
+   - Signal syntax is `Name,bus`; the bus is not in the DBC, so you must know (or try `any`) which bus
+     carries each message. CAN0 and CAN1 are both listened to (11-bit standard data frames only; 29-bit
+     extended IDs are ignored).
+   - The DBC parser reads `BO_`, `SG_` and `VAL_` lines: Intel (`@1`) and Motorola (`@0`) byte order,
+     unsigned/signed, scale/offset, `[min|max]` range, and `VAL_` raw→text tables. `VAL_` texts containing
+     `SNA` set the SNA raw value. Multiplexed signals (`SG_ ... m1 :` / `M :`) are skipped. If a signal
+     name appears in several messages only the first match is used — pick unique signal names.
+   - Speed is required; gear and steering are optional. A configured signal missing from the DBC is a
+     load error (printed on serial, bridge still runs and sends awake/bus-alive flags).
+   - Gear: P/R/N/D are derived from `VAL_` texts ending in `_P`/`_R`/`_N`/`_D` or plain `P`/`R`/`N`/`D`
+     (or `PARK`/`REVERSE`/`NEUTRAL`/`DRIVE`), ignoring texts containing `SNA`/`INVALID`/`UNKNOWN`; or set
+     `gear_map` explicitly (raw:letter pairs). `VAL_` text like `DI_GEAR_P` works out of the box.
+   - `speed_unit`: the bridge needs m/s; set the unit the DBC's scale/offset produces (many DBCs are km/h,
+     some mph). The `[-40|285]` bracket in the DBC bounds the plausibility window (speed min 0, max from
+     the DBC when sane).
+   - Steering: give the **steering wheel** angle (not road-wheel angle) and set `steer_ratio` to the car's
+     steering ratio; set `steer_ratio=1.0` if the DBC signal is already road-wheel angle. `steering_validity`
+     and `steering_status` are optional gates; when configured, both must be fresh and equal to the `_ok`
+     values or steering is marked invalid.
+   - Geometry is car-specific: `wheelbase_m` is the distance between axles; `steer_ratio` is steering wheel
+     degrees per road-wheel degree. Both come from the car's spec sheet / service manual. `wheelbase_m=0`
+     disables lateral acceleration (speed/steering still reported).
+   - No DBC upload over BLE yet: changing car = edit `dbc/` + `pio run -e esp32-c6 -t uploadfs`.
+3. **Flash firmware + data**: `pio run -e esp32-c6 -t upload -t uploadfs` (or the two separate commands).
+4. **Check the serial log** (115200 baud, USB-Serial-JTAG):
+
+   ```
+   profile: tesla_model3_party.dbc (DI_vehicleSpeed) bitrate=500 kbps wheelbase=2.875 m steer_ratio=12.00
+     speed bus=0 gear=DI_gear(g4) steering=SCCM_steeringAngle+validity+status
+   bus0 rx=... bus1 rx=... ble=ready flags=0x6f speed=1111 gear=4 steer=123 latacc=45
+   ```
+
+   `flags=0x4f` etc. shows which roles are valid (bit0 awake, bit1 speed, bit2 gear, bit3 steering,
+   bit4/5 bus0/1 alive, bit6 lateral accel). If the log shows `car profile load failed: ...`, fix
+   `profile.cfg`/DBC and re-flash `uploadfs`. If a signal stays invalid while driving, check the bus number
+   in `profile.cfg` first, then the DBC bit layout.
+5. **Verify in the car** against the touchscreen: speed matches, gear follows P/R/N/D, steering sign
+   follows the wheel (positive/negative is the DBC sign; it does not need to be flipped for roll because
+   both left/right directions use the same sign convention).
+
+The test suite includes a synthetic non-Tesla fixture (`test/fixtures/generic/`: Motorola speed in mph,
+signed steering on `any` bus, single-letter `VAL_` gear texts) so at least one "other make" path is
+exercised on every test run.
+
+## Lateral acceleration (derived from steering + speed + wheelbase)
+
+The manifold wants a roll expectation while driving; the bridge derives it from the car geometry in
+`profile.cfg` using the kinematic bicycle model:
+
+```
+a_lat = v^2 * tan(steering_wheel_angle_deg / steer_ratio * pi/180) / wheelbase_m   [m/s^2]
+```
+
+- Uses the **steering wheel angle** from the DBC divided by `steer_ratio` (steering wheel degrees per
+  road-wheel degree) and `wheelbase_m` in metres.
+- Sign follows steering sign; positive/negative doesn't matter for roll magnitude, keep the DBC sign.
+- Reported only when speed valid **and** steering valid **and** `wheelbase_m > 0.1` **and**
+  `steer_ratio > 0.5`; otherwise `LAT_ACCEL_VALID` flag is clear.
+- Sent in `CANREPORT` v2 as `i16` LE at offset 16, units 0.01 m/s² (e.g. 1217 = 12.17 m/s²), clamped to
+  ±327.67 m/s². It is an advisory/expected value from a simple kinematic model — no tire slip, no
+  suspension geometry, no lateral load transfer; good enough as a roll expectation, not a traction metric.
 
 ## Wire protocol (shared header: `ESP32_SHARED_LIBS/src/CanBridgeProtocol.h`)
 
@@ -57,13 +174,14 @@ The manifold's existing GATT server is used; no new GATT service.
 
 | args offset | Type | Field |
 |---|---|---|
-| 0 | u8 | version = 1 |
-| 1 | u8 | flags: bit0 awake, bit1 speed valid, bit2 gear valid, bit3 steering valid, bit4 CAN0 alive, bit5 CAN1 alive |
+| 0 | u8 | version = 2 |
+| 1 | u8 | flags: bit0 awake, bit1 speed valid, bit2 gear valid, bit3 steering valid, bit4 CAN0 alive, bit5 CAN1 alive, bit6 lateral accel valid |
 | 2 | u8 | gear (1=P 2=R 3=N 4=D; 0 unknown) |
 | 4 | u16 LE | speed, 0.01 m/s |
 | 6 | i16 LE | steering angle, 0.1 deg |
 | 8 | u32 LE | seq (bridge uptime ms) |
 | 12 | u32 LE | uptime ms |
+| 16 | i16 LE | lateral acceleration, 0.01 m/s² (v²·tan(steer/ratio)/wheelbase) |
 
 `awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
 valid while a decoded frame is younger than 1 s. Validity, SNA raw values, range checks and DLC checks are
@@ -74,27 +192,33 @@ all enforced in the decoder (see `test/test_vehicle_state.c`).
 ```bash
 cd DualCAN_ESP32
 pio run -e esp32-c6            # build (ESP-IDF 5.5 via the pioarduino platform used by ESP32-DualCAN)
-pio run -e esp32-c6 -t upload  # flash over USB-C (board enters download mode over USB-JTAG)
+pio run -e esp32-c6 -t upload  # flash firmware over USB-C (board enters download mode over USB-JTAG)
+pio run -e esp32-c6 -t uploadfs # flash dbc/ (profile.cfg + DBC) into SPIFFS
 pio device monitor             # 115200 baud serial log
-test/run_tests.sh              # host unit tests (plain gcc): decoder, validity, noise, packet codec
+test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profile loader, decoder, report codec
 ```
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
-toolchain (~1 GB); later builds are ~30 s.
+toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
+68 checks including the real opendbc Tesla DBC and the generic non-Tesla fixture.
 
-Serial log shows bus frame counters, BLE state (`searching` / `ready`) and the latest decoded values every
-10 s. On the board:
+Serial log shows the loaded profile, bus frame counters, BLE state (`searching` / `ready`) and the latest
+decoded values every 10 s. On the board:
 - `bus0 rx` / `bus1 rx` must increase with the car awake; `ble=ready` after the manifold accepts the link.
+- `flags=` must show the valid bits for the signals the car is producing (bit1 speed while moving, bit2
+  gear, bit3 steering, bit6 lateral accel while moving with steering).
 - On the manifold (diag build) look for `CAN bridge authenticated on handle N`, `CAN bridge disconnected`,
   and the 1 Hz `VEH fresh=1 bridge=1 awake=1 ... spd=.. gear=.. steer=..` line.
 - Verify with a real drive: speed matches the touchscreen, gear follows P/R/N/D, steering sign follows the
-  wheel (positive/negative DBC sign).
+  wheel.
 
 ## Not yet done / next
 
-- DBC upload + on-device table build (accept a `.dbc` file over BLE/USB and send labelled signals selected
-  from it); this is the "hand a DBC file to the module" milestone.
-- Verify the 2026.05 Tesla layouts on the car (see the `DI_vehicleSpeed` note above).
+- Uploading a DBC over BLE/USB from the phone app (currently the DBC is dropped into `dbc/` and flashed with
+  `uploadfs`; the device already parses the DBC at boot, so an upload path only needs to write the file into
+  `/spiffs`).
+- Verify the opendbc Tesla layout on the car (see the `DI_vehicleSpeed` note above; swap DBC via `dbc/` if
+  needed).
 - LED status indication (optional).
 - Only the labelled values the manifold needs are sent; raw frame streaming / trace is not implemented.
 
@@ -102,11 +226,15 @@ Serial log shows bus frame counters, BLE state (`searching` / `ready`) and the l
 
 | File | Purpose |
 |---|---|
+| `dbc/profile.cfg` | car profile: DBC file, signal→role mapping with bus, units, gear map, wheelbase, steer ratio |
+| `dbc/tesla_model3_party.dbc` | comma.ai opendbc Tesla Model 3 / Y DBC (MIT), unmodified |
 | `src/CanBridgeProtocol.h` (in `ESP32_SHARED_LIBS/src/`) | packet constants + encode/decode, shared with the manifold |
 | `src/signal_decode.c/.h` | DBC-style Intel/Motorola bit extraction, signed/scale/offset, SNA + range checks |
-| `src/tesla_model3_profile.c/.h` | built-in Tesla Model 3 signal table |
-| `src/vehicle_state.c/.h` | per-signal freshness/validity, awake/bus-alive, CANREPORT build |
+| `src/dbc_parser.c/.h` | minimal DBC reader (`BO_`, `SG_`, `VAL_`); fills signal definitions + value tables |
+| `src/car_profile.c/.h` | loads `profile.cfg`, resolves signals in the DBC, builds role defs + gear map |
+| `src/vehicle_state.c/.h` | per-signal freshness/validity, awake/bus-alive, CANREPORT build incl. lateral accel |
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
-| `src/main.c` | init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 42 host checks |
+| `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 68 host checks (real opendbc DBC + generic fixture) |
+| `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |

@@ -63,6 +63,8 @@ bool vehicleSignalsGet(VehicleSignals &out)
     out.gear = r.gear;
     out.steerValid = (r.flags & CAN_REPORT_FLAG_STEER_VALID) != 0;
     out.steerDeg = r.steer_deg10 / 10.0f;
+    out.latAccelValid = (r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID) != 0;
+    out.latAccelMs2 = r.lat_accel_ms2 / 100.0f;
     out.ageMs = age;
     out.seq = r.seq;
     return true;

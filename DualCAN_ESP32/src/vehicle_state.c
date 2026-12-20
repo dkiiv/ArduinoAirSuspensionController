@@ -3,17 +3,12 @@
 #include <math.h>
 #include <string.h>
 
-void vehicle_state_init(vehicle_state_t *s, const signal_def_t *defs, int n_defs, int idx_speed, int idx_gear,
-                        int idx_steer, int idx_steer_validity, int idx_steer_status)
+#define PI_D 3.14159265358979323846
+
+void vehicle_state_init(vehicle_state_t *s, const car_profile_t *prof)
 {
     memset(s, 0, sizeof(*s));
-    s->defs = defs;
-    s->n_defs = n_defs > VS_MAX_SIGNALS ? VS_MAX_SIGNALS : n_defs;
-    s->idx_speed = idx_speed;
-    s->idx_gear = idx_gear;
-    s->idx_steer = idx_steer;
-    s->idx_steer_validity = idx_steer_validity;
-    s->idx_steer_status = idx_steer_status;
+    s->prof = prof;
 }
 
 void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint8_t *data, uint8_t dlc,
@@ -23,10 +18,13 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
         return;
     s->last_frame_ms[bus] = now_ms;
     s->frames[bus]++;
-    for (int i = 0; i < s->n_defs; i++)
+    const car_profile_t *p = s->prof;
+    if (!p || !p->valid)
+        return;
+    for (int i = 0; i < CP_SIG_COUNT; i++)
     {
-        const signal_def_t *d = &s->defs[i];
-        if (d->msg_id != id || (d->bus >= 0 && d->bus != bus))
+        const signal_def_t *d = &p->defs[i];
+        if (d->msg_id == 0xFFFFFFFFu || d->msg_id != id || (d->bus >= 0 && d->bus != bus))
             continue;
         double v;
         if (!signal_decode(d, data, dlc, &v))
@@ -40,7 +38,7 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
 
 static bool fresh(const vehicle_state_t *s, int idx, uint32_t now_ms, double *v)
 {
-    if (idx < 0 || idx >= s->n_defs || !s->have[idx])
+    if (idx < 0 || idx >= CP_SIG_COUNT || !s->have[idx])
         return false;
     if ((uint32_t)(now_ms - s->at_ms[idx]) > VS_SIGNAL_STALE_MS)
         return false;
@@ -68,30 +66,67 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
     if (awake)
         out->flags |= CAN_REPORT_FLAG_AWAKE;
 
-    double v;
-    if (fresh(s, s->idx_speed, now_ms, &v) && v >= 0.0 && v <= 300.0)
-    {
-        out->flags |= CAN_REPORT_FLAG_SPEED_VALID;
-        const double ms10 = (v / 3.6) * 100.0; // km/h -> 0.01 m/s
-        out->speed_ms10 = (uint16_t)lround(ms10 > 65535.0 ? 65535.0 : ms10);
-    }
+    const car_profile_t *p = s->prof;
+    if (!p || !p->valid)
+        return;
 
-    if (fresh(s, s->idx_gear, now_ms, &v))
+    bool have_speed = false, have_steer = false;
+    double speed_ms = 0.0, steer_deg = 0.0;
+
+    double v;
+    if (fresh(s, p->idx_speed, now_ms, &v) && v >= 0.0)
     {
-        const long g = lround(v);
-        if (g >= CAN_GEAR_P && g <= CAN_GEAR_D)
+        const double ms = v * (double)p->speed_to_ms;
+        if (ms >= 0.0 && ms <= 150.0)
         {
-            out->flags |= CAN_REPORT_FLAG_GEAR_VALID;
-            out->gear = (uint8_t)g;
+            out->flags |= CAN_REPORT_FLAG_SPEED_VALID;
+            const double ms10 = ms * 100.0;
+            out->speed_ms10 = (uint16_t)lround(ms10 > 65535.0 ? 65535.0 : ms10);
+            have_speed = true;
+            speed_ms = ms;
         }
     }
 
-    double sv, vv, st;
-    if (fresh(s, s->idx_steer, now_ms, &sv) && fresh(s, s->idx_steer_validity, now_ms, &vv) &&
-        fresh(s, s->idx_steer_status, now_ms, &st) && lround(vv) == 1 && lround(st) == 0)
+    if (fresh(s, p->idx_gear, now_ms, &v))
     {
-        out->flags |= CAN_REPORT_FLAG_STEER_VALID;
-        const double deg10 = sv * 10.0;
-        out->steer_deg10 = (int16_t)lround(fmax(-32768.0, fmin(32767.0, deg10)));
+        const uint8_t g = car_profile_gear(p, v);
+        if (g != 0)
+        {
+            out->flags |= CAN_REPORT_FLAG_GEAR_VALID;
+            out->gear = g;
+        }
+    }
+
+    if (fresh(s, p->idx_steer, now_ms, &v))
+    {
+        bool ok = true;
+        double gate;
+        if (p->has_steer_validity)
+            ok = ok && fresh(s, p->idx_steer_validity, now_ms, &gate) &&
+                 lround(gate) == (long)p->steer_validity_ok;
+        if (ok && p->has_steer_status)
+            ok = ok && fresh(s, p->idx_steer_status, now_ms, &gate) && lround(gate) == (long)p->steer_status_ok;
+        if (ok)
+        {
+            out->flags |= CAN_REPORT_FLAG_STEER_VALID;
+            const double deg10 = v * 10.0;
+            out->steer_deg10 = (int16_t)lround(fmax(-32768.0, fmin(32767.0, deg10)));
+            have_steer = true;
+            steer_deg = v;
+        }
+    }
+
+    // Lateral acceleration from the kinematic bicycle model: a = v^2 * tan(road wheel angle) / wheelbase,
+    // road wheel angle = steering wheel angle / steer ratio. Advisory/expected value, not a tire model.
+    if (have_speed && have_steer && p->wheelbase_m > 0.1f && p->steer_ratio > 0.5f)
+    {
+        const double road_deg = steer_deg / (double)p->steer_ratio;
+        const double a = speed_ms * speed_ms * tan(road_deg * PI_D / 180.0) / (double)p->wheelbase_m;
+        if (isfinite(a))
+        {
+            out->flags |= CAN_REPORT_FLAG_LAT_ACCEL_VALID;
+            const double a100 = fmax(-32767.0, fmin(32767.0, a * 100.0));
+            out->lat_accel_ms2 = (int16_t)lround(a100);
+        }
     }
 }

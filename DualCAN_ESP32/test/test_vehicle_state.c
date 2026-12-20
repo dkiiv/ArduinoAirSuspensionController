@@ -4,8 +4,8 @@
 #include <string.h>
 
 #include "CanBridgeProtocol.h"
+#include "car_profile.h"
 #include "signal_decode.h"
-#include "tesla_model3_profile.h"
 #include "vehicle_state.h"
 
 static int g_fail = 0, g_checks = 0;
@@ -38,23 +38,27 @@ static void set_bits(uint8_t *d, unsigned start, unsigned len, uint64_t raw)
 
 static int near(double a, double b, double eps) { return fabs(a - b) <= eps; }
 
+// opendbc tesla_model3_party.dbc bit positions
 static void frame_speed(uint8_t *d, uint64_t raw)
 {
     memset(d, 0, 8);
-    set_bits(d, 43, 13, raw);
+    set_bits(d, 12, 12, raw); // DI_speed.DI_vehicleSpeed 12|12@1+ (0.08,-40)
 }
 static void frame_gear(uint8_t *d, uint64_t raw)
 {
     memset(d, 0, 8);
-    set_bits(d, 21, 3, raw);
+    set_bits(d, 21, 3, raw); // DI_systemStatus.DI_gear 21|3
 }
 static void frame_steer(uint8_t *d, uint64_t raw, uint64_t validity, uint64_t status)
 {
     memset(d, 0, 8);
-    set_bits(d, 16, 14, raw);
+    set_bits(d, 16, 14, raw); // SCCM_steeringAngle 16|14 (0.1,-819.2)
     set_bits(d, 30, 2, validity);
     set_bits(d, 14, 2, status);
 }
+
+static car_profile_t g_tesla;
+static car_profile_t g_generic;
 
 static void test_bit_extract(void)
 {
@@ -65,61 +69,130 @@ static void test_bit_extract(void)
     uint8_t m[8] = {0x12, 0x34, 0, 0, 0, 0, 0, 0};
     check(signal_bit_extract(m, 8, 7, 16, true, &raw) && raw == 0x1234, "Motorola 7|16 reads 0x1234 from 12 34");
     check(!signal_bit_extract(d, 1, 0, 16, false, &raw), "signal longer than DLC is rejected");
+}
 
-    uint8_t s[8];
-    frame_speed(s, 1800);
-    check(signal_bit_extract(s, 8, 43, 13, false, &raw) && raw == 1800, "speed field at 43|13 round-trips");
+static void test_profile_load(void)
+{
+    printf("profile + DBC loading\n");
+    char err[192];
+    check(car_profile_load(&g_tesla, "../dbc", err, sizeof(err)), "loads ../dbc/profile.cfg + opendbc DBC");
+    if (!g_tesla.valid)
+    {
+        printf("    err: %s\n", err);
+        return;
+    }
+    check(strcmp(g_tesla.dbc_file, "tesla_model3_party.dbc") == 0, "dbc file name from profile.cfg");
+    check(g_tesla.bitrate_kbps == 500, "bitrate 500 kbps");
+    check(near(g_tesla.speed_to_ms, 1.0 / 3.6, 1e-6), "speed_unit=kph converts to m/s");
+    check(near(g_tesla.wheelbase_m, 2.875, 1e-6) && near(g_tesla.steer_ratio, 12.0, 1e-6),
+          "wheelbase 2.875 m + steer ratio 12.0 parsed");
+    check(g_tesla.gear_count == 4, "gear table derived from DBC VAL_ (4 positions)");
+    check(car_profile_gear(&g_tesla, 1) == CAN_GEAR_P && car_profile_gear(&g_tesla, 2) == CAN_GEAR_R &&
+              car_profile_gear(&g_tesla, 3) == CAN_GEAR_N && car_profile_gear(&g_tesla, 4) == CAN_GEAR_D,
+          "VAL_ DI_GEAR_P/R/N/D -> CAN_GEAR_*");
+    check(car_profile_gear(&g_tesla, 0) == 0 && car_profile_gear(&g_tesla, 7) == 0, "gear 0/7 have no mapping");
+
+    const signal_def_t *sp = &g_tesla.defs[CP_SPEED];
+    check(sp->bus == 0 && sp->msg_id == 0x257 && sp->start_bit == 12 && sp->bit_len == 12 && sp->big_endian == 0 &&
+              sp->is_signed == 0 && near(sp->scale, 0.08, 1e-9) && near(sp->offset, -40.0, 1e-9) &&
+              sp->sna_raw == 4095,
+          "DI_vehicleSpeed parsed from DBC: bus0 0x257 12|12@1+ (0.08,-40) SNA 4095");
+    const signal_def_t *gp = &g_tesla.defs[CP_GEAR];
+    check(gp->bus == 0 && gp->msg_id == 0x118 && gp->start_bit == 21 && gp->bit_len == 3, "DI_gear: bus0 0x118 21|3");
+    const signal_def_t *stp = &g_tesla.defs[CP_STEER];
+    check(stp->bus == 1 && stp->msg_id == 0x129 && stp->start_bit == 16 && stp->bit_len == 14 &&
+              near(stp->scale, 0.1, 1e-9) && near(stp->offset, -819.2, 1e-9) && stp->sna_raw == SIGNAL_NO_SNA,
+          "SCCM_steeringAngle: bus1 0x129 16|14 (0.1,-819.2), no SNA VAL_ (out-of-range max 819 rejects 16383)");
+    check(g_tesla.has_steer_validity && g_tesla.has_steer_status && g_tesla.defs[CP_STEER_VALIDITY].msg_id == 0x129 &&
+              g_tesla.defs[CP_STEER_STATUS].msg_id == 0x129,
+          "steering validity + status gates resolved");
+
+    check(!car_profile_load(&g_generic, "/nonexistent/dir", err, sizeof(err)) && err[0] != 0,
+          "missing profile dir fails with an error message");
+}
+
+static void test_generic_profile(void)
+{
+    printf("generic profile (other makes/models)\n");
+    char err[192];
+    check(car_profile_load(&g_generic, "fixtures/generic", err, sizeof(err)), "loads generic fixture");
+    if (!g_generic.valid)
+    {
+        printf("    err: %s\n", err);
+        return;
+    }
+    check(near(g_generic.speed_to_ms, 0.44704, 1e-6), "speed_unit=mph converts to m/s");
+    check(g_generic.defs[CP_SPEED].big_endian == 1 && g_generic.defs[CP_SPEED].msg_id == 256 &&
+              g_generic.defs[CP_SPEED].bit_len == 16,
+          "Motorola @0 signal parsed");
+    check(g_generic.defs[CP_STEER].bus == -1 && g_generic.defs[CP_STEER].is_signed == 1,
+          "steering on 'any' bus, signed");
+    check(g_generic.gear_count == 4 && car_profile_gear(&g_generic, 2) == CAN_GEAR_R,
+          "VAL_ single-letter gear texts mapped (P/R/N/D)");
+    check(g_generic.defs[CP_GEAR].sna_raw == 0, "VAL_ 0 \"SNA\" sets the gear SNA raw value");
+
+    // 50 mph Motorola raw 5000 at 7|16 -> 22.352 m/s -> report 2235
+    uint8_t d[8] = {0};
+    d[0] = 0x13; // Motorola 7|16, 5000 = 0x1388
+    d[1] = 0x88;
+    vehicle_state_t s;
+    vehicle_state_init(&s, &g_generic);
+    can_bridge_report_t r;
+    vehicle_state_on_frame(&s, 0, 256, d, 8, 100);
+    vehicle_state_build_report(&s, 100, &r);
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && near(r.speed_ms10, 2235, 1), "50 mph Motorola speed -> 22.35 m/s");
 }
 
 static void test_signal_decode(void)
 {
-    printf("signal decoding\n");
+    printf("signal decoding (opendbc Tesla Model 3)\n");
     uint8_t d[8];
     double v;
 
     frame_speed(d, 500);
-    check(signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v) && near(v, 0.0, 1e-6), "speed raw 500 = 0 km/h");
+    check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, 0.0, 1e-6), "speed raw 500 = 0 km/h");
     frame_speed(d, 1000);
-    check(signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v) && near(v, 40.0, 1e-6), "speed raw 1000 = 40 km/h");
+    check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, 40.0, 1e-6), "speed raw 1000 = 40 km/h");
     frame_speed(d, 1400);
-    check(signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v) && near(v, 72.0, 1e-6), "speed raw 1400 = 72 km/h");
-    frame_speed(d, 8191);
-    check(!signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v), "speed raw 8191 (SNA) is invalid");
-    frame_speed(d, 4300);
-    check(!signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v), "speed 304 km/h is implausible");
+    check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, 72.0, 1e-6), "speed raw 1400 = 72 km/h");
+    frame_speed(d, 4095);
+    check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v), "speed raw 4095 (SNA) is invalid");
     frame_speed(d, 0);
-    check(!signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 8, &v), "speed raw 0 (-40 km/h) is invalid");
+    check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v), "speed raw 0 (-40 km/h) invalid (negative)");
+    frame_speed(d, 4063);
+    check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v), "speed 285.04 km/h outside DBC max 285");
+    frame_speed(d, 4000);
+    check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, 280.0, 1e-6), "speed raw 4000 = 280 km/h valid");
     frame_speed(d, 1000);
-    check(!signal_decode(&tesla_model3_signals[TSIG_SPEED], d, 4, &v), "speed needs all 8 bytes");
+    check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 2, &v), "speed needs 3 bytes (12|12)");
 
     frame_gear(d, 1);
-    check(signal_decode(&tesla_model3_signals[TSIG_GEAR], d, 8, &v) && near(v, 1.0, 1e-9), "gear 1 = P");
-    frame_gear(d, 4);
-    check(signal_decode(&tesla_model3_signals[TSIG_GEAR], d, 8, &v) && near(v, 4.0, 1e-9), "gear 4 = D");
+    check(signal_decode(&g_tesla.defs[CP_GEAR], d, 8, &v) && near(v, 1.0, 1e-9), "gear raw 1 decodes");
     frame_gear(d, 0);
-    check(!signal_decode(&tesla_model3_signals[TSIG_GEAR], d, 8, &v), "gear 0 (INVALID) rejected");
+    check(signal_decode(&g_tesla.defs[CP_GEAR], d, 8, &v) && near(v, 0.0, 1e-9) && car_profile_gear(&g_tesla, v) == 0,
+          "gear 0 (INVALID VAL_) decodes but has no P/R/N/D mapping");
     frame_gear(d, 7);
-    check(!signal_decode(&tesla_model3_signals[TSIG_GEAR], d, 8, &v), "gear 7 (SNA) rejected");
+    check(!signal_decode(&g_tesla.defs[CP_GEAR], d, 8, &v), "gear 7 (SNA VAL_) rejected");
 
     frame_steer(d, 8192, 1, 0);
-    check(signal_decode(&tesla_model3_signals[TSIG_STEER], d, 8, &v) && near(v, 0.0, 1e-6), "steer raw 8192 = 0 deg");
+    check(signal_decode(&g_tesla.defs[CP_STEER], d, 8, &v) && near(v, 0.0, 1e-6), "steer raw 8192 = 0 deg");
     frame_steer(d, 9000, 1, 0);
-    check(signal_decode(&tesla_model3_signals[TSIG_STEER], d, 8, &v) && near(v, 80.8, 1e-6), "steer raw 9000 = 80.8 deg");
+    check(signal_decode(&g_tesla.defs[CP_STEER], d, 8, &v) && near(v, 80.8, 1e-6), "steer raw 9000 = 80.8 deg");
     frame_steer(d, 16383, 1, 0);
-    check(!signal_decode(&tesla_model3_signals[TSIG_STEER], d, 8, &v), "steer raw 16383 (SNA) rejected");
+    check(!signal_decode(&g_tesla.defs[CP_STEER], d, 8, &v), "steer raw 16383 (SNA) rejected");
 }
 
 static void test_vehicle_state(void)
 {
     printf("vehicle state + report\n");
     vehicle_state_t s;
-    vehicle_state_init(&s, tesla_model3_signals, TSIG_COUNT, TSIG_SPEED, TSIG_GEAR, TSIG_STEER,
-                       TSIG_STEER_VALIDITY, TSIG_STEER_STATUS);
+    vehicle_state_init(&s, &g_tesla);
     can_bridge_report_t r;
     uint8_t d[8];
 
     vehicle_state_build_report(&s, 0, &r);
-    check(r.flags == 0 && r.gear == 0 && r.speed_ms10 == 0 && r.steer_deg10 == 0, "no frames -> no flags, zero values");
+    check(r.flags == 0 && r.gear == 0 && r.speed_ms10 == 0 && r.steer_deg10 == 0 && r.lat_accel_ms2 == 0,
+          "no frames -> no flags, zero values");
     check(r.version == CAN_REPORT_VERSION && r.seq == 0 && r.uptime_ms == 0, "report header/version/seq");
 
     frame_speed(d, 1000); // 40 km/h = 11.11 m/s
@@ -127,11 +200,13 @@ static void test_vehicle_state(void)
     frame_gear(d, 4);
     vehicle_state_on_frame(&s, 0, 0x118, d, 8, 1000);
     vehicle_state_build_report(&s, 1000, &r);
-    check((r.flags & CAN_REPORT_FLAG_AWAKE) && (r.flags & CAN_REPORT_FLAG_BUS0_ALIVE) && !(r.flags & CAN_REPORT_FLAG_BUS1_ALIVE),
+    check((r.flags & CAN_REPORT_FLAG_AWAKE) && (r.flags & CAN_REPORT_FLAG_BUS0_ALIVE) &&
+              !(r.flags & CAN_REPORT_FLAG_BUS1_ALIVE),
           "bus0 traffic -> awake + bus0 alive, bus1 not alive");
-    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111, "speed 40 km/h reported as 11.11 m/s (1111)");
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111, "speed 40 km/h -> 11.11 m/s (1111)");
     check((r.flags & CAN_REPORT_FLAG_GEAR_VALID) && r.gear == CAN_GEAR_D, "gear D reported");
     check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "steering not valid before any steering frame");
+    check(!(r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID), "lateral accel not valid without steering");
 
     // steering gate: validity must be 1 (VALID) and status 0 (OK)
     frame_steer(d, 9000, 0, 0);
@@ -148,45 +223,80 @@ static void test_vehicle_state(void)
     check((r.flags & CAN_REPORT_FLAG_STEER_VALID) && r.steer_deg10 == 808, "steering 80.8 deg valid with VALID/OK");
     check(r.flags & CAN_REPORT_FLAG_BUS1_ALIVE, "bus1 alive after chassis frame");
 
+    // lateral acceleration: 72 km/h (20 m/s), 60 deg wheel -> 5 deg road -> a = v^2*tan(5deg)/2.875
+    frame_speed(d, 1400);
+    vehicle_state_on_frame(&s, 0, 0x257, d, 8, 1300);
+    frame_steer(d, (uint64_t)llround((60.0 + 819.2) / 0.1), 1, 0);
+    vehicle_state_on_frame(&s, 1, 0x129, d, 8, 1300);
+    vehicle_state_build_report(&s, 1300, &r);
+    const double expect = 20.0 * 20.0 * tan(5.0 * 3.14159265358979323846 / 180.0) / 2.875 * 100.0;
+    check((r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID) && fabs((double)r.lat_accel_ms2 - expect) <= 1.0,
+          "lateral accel: 20 m/s, 60 deg wheel -> ~12.17 m/s^2 (1217)");
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 2000, "speed 72 km/h -> 20.00 m/s");
+
+    // left turn sign follows steering sign
+    frame_steer(d, (uint64_t)llround((-60.0 + 819.2) / 0.1), 1, 0);
+    vehicle_state_on_frame(&s, 1, 0x129, d, 8, 1350);
+    vehicle_state_build_report(&s, 1350, &r);
+    check((r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID) && r.lat_accel_ms2 < -1200,
+          "negative steering -> negative lateral accel");
+
+    // geometry disabled -> no lateral accel
+    car_profile_t no_geo = g_tesla;
+    no_geo.wheelbase_m = 0.0f;
+    vehicle_state_t s2;
+    vehicle_state_init(&s2, &no_geo);
+    frame_speed(d, 1400);
+    vehicle_state_on_frame(&s2, 0, 0x257, d, 8, 100);
+    frame_steer(d, (uint64_t)llround((60.0 + 819.2) / 0.1), 1, 0);
+    vehicle_state_on_frame(&s2, 1, 0x129, d, 8, 100);
+    vehicle_state_build_report(&s2, 100, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID), "wheelbase_m=0 disables lateral acceleration");
+
     // wrong bus / unknown id / short dlc do nothing to decoded values
     frame_speed(d, 1400);
-    vehicle_state_on_frame(&s, 1, 0x257, d, 8, 1300); // speed msg on bus1: must not decode
-    vehicle_state_build_report(&s, 1300, &r);
-    check(r.speed_ms10 == 1111, "speed message on wrong bus ignored");
-    vehicle_state_on_frame(&s, 0, 0x123, d, 8, 1300);
-    vehicle_state_build_report(&s, 1300, &r);
-    check(r.speed_ms10 == 1111, "unknown message ignored");
-    frame_speed(d, 1400);
-    vehicle_state_on_frame(&s, 0, 0x257, d, 4, 1300);
-    vehicle_state_build_report(&s, 1300, &r);
-    check(r.speed_ms10 == 1111, "short frame ignored");
+    vehicle_state_on_frame(&s, 1, 0x257, d, 8, 1370); // speed msg on bus1: must not decode
+    vehicle_state_build_report(&s, 1370, &r);
+    check(r.speed_ms10 == 2000, "speed message on wrong bus ignored");
+    vehicle_state_on_frame(&s, 0, 0x123, d, 8, 1370);
+    vehicle_state_build_report(&s, 1370, &r);
+    check(r.speed_ms10 == 2000, "unknown message ignored");
+    frame_speed(d, 1000);
+    vehicle_state_on_frame(&s, 0, 0x257, d, 2, 1370);
+    vehicle_state_build_report(&s, 1370, &r);
+    check(r.speed_ms10 == 2000, "short frame ignored");
 
     // stale values drop out of the report
-    vehicle_state_build_report(&s, 1000 + VS_SIGNAL_STALE_MS + 1, &r);
-    check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID) && (r.flags & CAN_REPORT_FLAG_AWAKE), "stale speed invalid while bus still awake");
-    vehicle_state_build_report(&s, 1300 + VS_AWAKE_MS + 1, &r);
+    vehicle_state_build_report(&s, 1350 + VS_SIGNAL_STALE_MS + 1, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID) && (r.flags & CAN_REPORT_FLAG_AWAKE),
+          "stale speed invalid while bus still awake");
+    check(!(r.flags & CAN_REPORT_FLAG_LAT_ACCEL_VALID), "lateral accel drops with stale speed");
+    vehicle_state_build_report(&s, 1370 + VS_AWAKE_MS + 1, &r);
     check(r.flags == 0, "no traffic past awake timeout -> no flags (car asleep)");
 }
 
 static void test_report_packet(void)
 {
-    printf("packet encoding\n");
+    printf("packet encoding (CANREPORT v2)\n");
     can_bridge_report_t r = {.version = CAN_REPORT_VERSION,
-                             .flags = CAN_REPORT_FLAG_AWAKE | CAN_REPORT_FLAG_SPEED_VALID | CAN_REPORT_FLAG_STEER_VALID,
+                             .flags = CAN_REPORT_FLAG_AWAKE | CAN_REPORT_FLAG_SPEED_VALID |
+                                      CAN_REPORT_FLAG_STEER_VALID | CAN_REPORT_FLAG_LAT_ACCEL_VALID,
                              .gear = CAN_GEAR_R,
                              .speed_ms10 = 1111,
                              .steer_deg10 = -808,
                              .seq = 0x12345678,
-                             .uptime_ms = 0x9ABCDEF0};
+                             .uptime_ms = 0x9ABCDEF0,
+                             .lat_accel_ms2 = -1217};
     uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE];
     can_bridge_encode_report(pkt, &r);
     check(pkt[0] == 40 && pkt[1] == 0 && pkt[2] == 0 && pkt[3] == 0, "cmd 40, sender/recipient zero");
     can_bridge_report_t o;
     memset(&o, 0, sizeof(o));
     check(can_bridge_decode_report(pkt, sizeof(pkt), &o), "report decodes");
-    check(o.version == 1 && o.flags == r.flags && o.gear == CAN_GEAR_R, "flags + gear round-trip");
+    check(o.version == 2 && o.flags == r.flags && o.gear == CAN_GEAR_R, "flags + gear round-trip");
     check(o.speed_ms10 == 1111 && o.steer_deg10 == -808, "speed + negative steering round-trip");
     check(o.seq == 0x12345678 && o.uptime_ms == 0x9ABCDEF0, "seq + uptime round-trip");
+    check(o.lat_accel_ms2 == -1217, "lateral accel round-trip");
     uint8_t auth[CAN_BRIDGE_BTOAS_SIZE];
     can_bridge_encode_auth(auth, 202778);
     check(auth[0] == 22 && auth[4] == (202778 & 0xFF) && auth[12] == CAN_BRIDGE_ROLE_CAN_BRIDGE && auth[8] == 0,
@@ -201,8 +311,13 @@ static void test_report_packet(void)
 int main(void)
 {
     test_bit_extract();
-    test_signal_decode();
-    test_vehicle_state();
+    test_profile_load();
+    test_generic_profile();
+    if (g_tesla.valid)
+    {
+        test_signal_decode();
+        test_vehicle_state();
+    }
     test_report_packet();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

@@ -12,6 +12,7 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_spiffs.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -19,7 +20,7 @@
 
 #include "ble_bridge.h"
 #include "can_bus.h"
-#include "tesla_model3_profile.h"
+#include "car_profile.h"
 #include "vehicle_state.h"
 
 static const char *TAG = "dualcan_bridge";
@@ -31,7 +32,8 @@ static const char *TAG = "dualcan_bridge";
 #define PIN_CAN1_TX GPIO_NUM_4
 #define PIN_CAN1_RX GPIO_NUM_3
 #define PIN_CAN1_STB GPIO_NUM_18
-#define CAN_BITRATE_KBPS 500
+#define CAN_BITRATE_DEFAULT_KBPS 500
+#define PROFILE_DIR "/spiffs"
 
 #ifndef CAN_BRIDGE_PASSKEY
 #define CAN_BRIDGE_PASSKEY 202778u // BLE_PASSKEY default in ESP32_SHARED_LIBS/src/user_defines.h
@@ -57,13 +59,52 @@ void app_main(void)
 
     ESP_LOGI(TAG, "DualCAN CAN bridge starting; passkey %" PRIu32, (uint32_t)CAN_BRIDGE_PASSKEY);
 
+    // Car profile: /spiffs/profile.cfg + the DBC it names (flashed from DualCAN_ESP32/dbc/ with
+    // `pio run -e esp32-c6 -t uploadfs`). Without it the bridge stays alive (BLE + awake flag) but
+    // decodes no signals.
+    esp_vfs_spiffs_conf_t spiffs_cfg = {
+        .base_path = PROFILE_DIR,
+        .partition_label = NULL,
+        .max_files = 4,
+        .format_if_mount_failed = false,
+    };
+    static car_profile_t profile;
+    memset(&profile, 0, sizeof(profile));
+    esp_err_t spiffs_err = esp_vfs_spiffs_register(&spiffs_cfg);
+    uint32_t bitrate = CAN_BITRATE_DEFAULT_KBPS;
+    if (spiffs_err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "SPIFFS mount failed (%s): flash the DBC folder with `pio run -e esp32-c6 -t uploadfs`",
+                 esp_err_to_name(spiffs_err));
+    }
+    else
+    {
+        char perr[192];
+        if (car_profile_load(&profile, PROFILE_DIR, perr, sizeof(perr)))
+        {
+            bitrate = profile.bitrate_kbps;
+            ESP_LOGI(TAG, "profile: %s (%s) bitrate=%" PRIu32 " kbps wheelbase=%.3f m steer_ratio=%.2f",
+                     profile.dbc_file, profile.defs[CP_SPEED].name, bitrate, profile.wheelbase_m,
+                     profile.steer_ratio);
+            ESP_LOGI(TAG, "  speed bus=%d gear=%s(g%d)%s steering=%s%s%s", profile.defs[CP_SPEED].bus,
+                     profile.idx_gear >= 0 ? profile.defs[CP_GEAR].name : "none", profile.gear_count,
+                     profile.idx_steer >= 0 ? "" : "(no steering signal)",
+                     profile.idx_steer >= 0 ? profile.defs[CP_STEER].name : "-",
+                     profile.has_steer_validity ? "+validity" : "", profile.has_steer_status ? "+status" : "");
+        }
+        else
+        {
+            ESP_LOGE(TAG, "car profile load failed: %s", perr);
+            ESP_LOGE(TAG, "put <your>.dbc + profile.cfg in DualCAN_ESP32/dbc/ and run `pio run -e esp32-c6 -t uploadfs`");
+        }
+    }
+
     can_bus_t can0, can1;
-    ESP_ERROR_CHECK(can_bus_init(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, CAN_BITRATE_KBPS));
-    ESP_ERROR_CHECK(can_bus_init(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, CAN_BITRATE_KBPS));
+    ESP_ERROR_CHECK(can_bus_init(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, bitrate));
+    ESP_ERROR_CHECK(can_bus_init(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, bitrate));
 
     vehicle_state_t vs;
-    vehicle_state_init(&vs, tesla_model3_signals, TSIG_COUNT, TSIG_SPEED, TSIG_GEAR, TSIG_STEER, TSIG_STEER_VALIDITY,
-                       TSIG_STEER_STATUS);
+    vehicle_state_init(&vs, &profile);
 
     ble_bridge_init(CAN_BRIDGE_PASSKEY);
 
@@ -110,9 +151,9 @@ void app_main(void)
         if ((uint32_t)(now - last_stat) >= 10000u)
         {
             last_stat = now;
-            ESP_LOGI(TAG, "bus0 rx=%" PRIu32 " bus1 rx=%" PRIu32 " ble=%s flags=0x%02x speed=%u gear=%u steer=%d",
+            ESP_LOGI(TAG, "bus0 rx=%" PRIu32 " bus1 rx=%" PRIu32 " ble=%s flags=0x%02x speed=%u gear=%u steer=%d latacc=%d",
                      can0.rx_frames, can1.rx_frames, ble_bridge_authenticated() ? "ready" : "searching", last.flags,
-                     last.speed_ms10, last.gear, last.steer_deg10);
+                     last.speed_ms10, last.gear, last.steer_deg10, last.lat_accel_ms2);
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));

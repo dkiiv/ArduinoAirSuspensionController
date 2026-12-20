@@ -4,7 +4,8 @@ idf_component_register(
         "can_bus.c"
         "ble_bridge.c"
         "signal_decode.c"
-        "tesla_model3_profile.c"
+        "dbc_parser.c"
+        "car_profile.c"
         "vehicle_state.c"
     INCLUDE_DIRS
         "."
@@ -13,5 +14,6 @@ idf_component_register(
         driver
         esp_timer
         nvs_flash
+        spiffs
         bt
 )

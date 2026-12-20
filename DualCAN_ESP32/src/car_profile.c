@@ -1,0 +1,432 @@
+#include "car_profile.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "dbc_parser.h"
+
+typedef struct
+{
+    bool set;
+    char name[DBC_NAME_MAX];
+    int bus;
+} sig_cfg_t;
+
+static char *trim(char *s)
+{
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    char *e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1]))
+        *--e = '\0';
+    return s;
+}
+
+static bool parse_sig(const char *val, sig_cfg_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    char buf[128];
+    strncpy(buf, val, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    char *comma = strchr(buf, ',');
+    int bus = -1;
+    if (comma)
+    {
+        *comma = '\0';
+        char *b = trim(comma + 1);
+        if (strcmp(b, "0") == 0)
+            bus = 0;
+        else if (strcmp(b, "1") == 0)
+            bus = 1;
+        else if (strcasecmp(b, "any") == 0 || strcmp(b, "-1") == 0)
+            bus = -1;
+        else
+            return false;
+    }
+    char *n = trim(buf);
+    if (!*n || strlen(n) >= DBC_NAME_MAX)
+        return false;
+    strncpy(out->name, n, DBC_NAME_MAX - 1);
+    out->bus = bus;
+    out->set = true;
+    return true;
+}
+
+static void upper_str(char *s)
+{
+    for (; *s; s++)
+        *s = (char)toupper((unsigned char)*s);
+}
+
+// P/R/N/D from a DBC value text such as "DI_GEAR_P" or plain "P"; 0 when it is not a gear position.
+static uint8_t gear_code_from_text(const char *text)
+{
+    char u[DBC_VAL_TEXT_MAX];
+    strncpy(u, text, sizeof(u) - 1);
+    u[sizeof(u) - 1] = '\0';
+    upper_str(u);
+    if (strstr(u, "SNA") || strstr(u, "INVALID") || strstr(u, "UNKNOWN"))
+        return 0;
+    const size_t n = strlen(u);
+    if (n == 0)
+        return 0;
+    char last = u[n - 1];
+    if (strcmp(u, "PARK") == 0 || (n >= 2 && strcmp(u + n - 2, "_P") == 0))
+        last = 'P';
+    else if (strcmp(u, "REVERSE") == 0 || (n >= 2 && strcmp(u + n - 2, "_R") == 0))
+        last = 'R';
+    else if (strcmp(u, "NEUTRAL") == 0 || (n >= 2 && strcmp(u + n - 2, "_N") == 0))
+        last = 'N';
+    else if (strcmp(u, "DRIVE") == 0 || (n >= 2 && strcmp(u + n - 2, "_D") == 0))
+        last = 'D';
+    switch (last)
+    {
+    case 'P':
+        return CAN_GEAR_P;
+    case 'R':
+        return CAN_GEAR_R;
+    case 'N':
+        return CAN_GEAR_N;
+    case 'D':
+        return CAN_GEAR_D;
+    default:
+        return 0;
+    }
+}
+
+static void set_def_min_max(signal_def_t *d, double mn, double mx)
+{
+    d->min_phys = mn;
+    d->max_phys = mx;
+}
+
+static bool parse_gear_map(const char *val, car_profile_t *p)
+{
+    char buf[128];
+    strncpy(buf, val, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ","))
+    {
+        char *colon = strchr(tok, ':');
+        if (!colon)
+            return false;
+        *colon = '\0';
+        char *r = trim(tok);
+        char *g = trim(colon + 1);
+        char *end = NULL;
+        unsigned long raw = strtoul(r, &end, 0);
+        if (end == r || !g || !*g)
+            return false;
+        uint8_t code = 0;
+        switch (toupper((unsigned char)g[0]))
+        {
+        case 'P':
+            code = CAN_GEAR_P;
+            break;
+        case 'R':
+            code = CAN_GEAR_R;
+            break;
+        case 'N':
+            code = CAN_GEAR_N;
+            break;
+        case 'D':
+            code = CAN_GEAR_D;
+            break;
+        default:
+            return false;
+        }
+        if (p->gear_count < CP_MAX_GEAR)
+        {
+            p->gear_raw[p->gear_count] = (uint32_t)raw;
+            p->gear_code[p->gear_count] = code;
+            p->gear_count++;
+        }
+    }
+    return p->gear_count > 0;
+}
+
+bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errlen)
+{
+    memset(p, 0, sizeof(*p));
+    for (int i = 0; i < CP_SIG_COUNT; i++)
+        p->defs[i].msg_id = 0xFFFFFFFFu;
+    p->idx_speed = p->idx_gear = p->idx_steer = p->idx_steer_validity = p->idx_steer_status = -1;
+    p->bitrate_kbps = 500;
+    p->speed_to_ms = 1.0f / 3.6f;
+    p->steer_validity_ok = 1;
+    p->steer_status_ok = 0;
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/profile.cfg", dir);
+    FILE *f = fopen(path, "r");
+    if (!f)
+    {
+        if (err && errlen)
+            snprintf(err, errlen, "cannot open %s", path);
+        return false;
+    }
+
+    sig_cfg_t speed = {0}, gear = {0}, steer = {0}, sval = {0}, sstat = {0};
+    char speed_unit[8] = "kph";
+    char gear_map[128] = "";
+    bool have_gear_map = false;
+    char line[512];
+    while (fgets(line, sizeof(line), f))
+    {
+        char *hash = strchr(line, '#');
+        if (hash)
+            *hash = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq)
+            continue;
+        *eq = '\0';
+        char *k = trim(line);
+        char *v = trim(eq + 1);
+        if (!*k || !*v)
+            continue;
+        if (strcmp(k, "dbc") == 0)
+        {
+            strncpy(p->dbc_file, v, CP_STR_LEN - 1);
+        }
+        else if (strcmp(k, "bitrate_kbps") == 0)
+        {
+            long b = atol(v);
+            if (b != 125 && b != 250 && b != 500 && b != 1000)
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bitrate_kbps must be 125, 250, 500 or 1000");
+                fclose(f);
+                return false;
+            }
+            p->bitrate_kbps = (uint32_t)b;
+        }
+        else if (strcmp(k, "speed") == 0)
+        {
+            if (!parse_sig(v, &speed))
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad speed= line");
+                fclose(f);
+                return false;
+            }
+        }
+        else if (strcmp(k, "gear") == 0)
+        {
+            if (!parse_sig(v, &gear))
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad gear= line");
+                fclose(f);
+                return false;
+            }
+        }
+        else if (strcmp(k, "steering") == 0)
+        {
+            if (!parse_sig(v, &steer))
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad steering= line");
+                fclose(f);
+                return false;
+            }
+        }
+        else if (strcmp(k, "steering_validity") == 0)
+        {
+            if (!parse_sig(v, &sval))
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad steering_validity= line");
+                fclose(f);
+                return false;
+            }
+        }
+        else if (strcmp(k, "steering_status") == 0)
+        {
+            if (!parse_sig(v, &sstat))
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad steering_status= line");
+                fclose(f);
+                return false;
+            }
+        }
+        else if (strcmp(k, "speed_unit") == 0)
+        {
+            strncpy(speed_unit, v, sizeof(speed_unit) - 1);
+        }
+        else if (strcmp(k, "gear_map") == 0)
+        {
+            strncpy(gear_map, v, sizeof(gear_map) - 1);
+            have_gear_map = true;
+        }
+        else if (strcmp(k, "steering_validity_ok") == 0)
+        {
+            p->steer_validity_ok = (uint32_t)strtoul(v, NULL, 0);
+        }
+        else if (strcmp(k, "steering_status_ok") == 0)
+        {
+            p->steer_status_ok = (uint32_t)strtoul(v, NULL, 0);
+        }
+        else if (strcmp(k, "wheelbase_m") == 0)
+        {
+            p->wheelbase_m = (float)atof(v);
+        }
+        else if (strcmp(k, "steer_ratio") == 0)
+        {
+            p->steer_ratio = (float)atof(v);
+        }
+    }
+    fclose(f);
+
+    if (!p->dbc_file[0] || !speed.set)
+    {
+        if (err && errlen)
+            snprintf(err, errlen, "profile.cfg needs dbc= and speed=");
+        return false;
+    }
+    if (strcasecmp(speed_unit, "kph") == 0)
+        p->speed_to_ms = 1.0f / 3.6f;
+    else if (strcasecmp(speed_unit, "mph") == 0)
+        p->speed_to_ms = 0.44704f;
+    else if (strcasecmp(speed_unit, "ms") == 0)
+        p->speed_to_ms = 1.0f;
+    else
+    {
+        if (err && errlen)
+            snprintf(err, errlen, "speed_unit must be kph, mph or ms");
+        return false;
+    }
+    if (have_gear_map && gear.set)
+    {
+        if (!parse_gear_map(gear_map, p))
+        {
+            if (err && errlen)
+                snprintf(err, errlen, "bad gear_map (use e.g. 1:P,2:R,3:N,4:D)");
+            return false;
+        }
+    }
+
+    // Resolve the configured signals in the DBC.
+    const char *wanted[CP_SIG_COUNT];
+    int slot[CP_SIG_COUNT];
+    int nw = 0;
+    if (speed.set)
+        wanted[nw] = speed.name, slot[nw++] = CP_SPEED;
+    if (gear.set)
+        wanted[nw] = gear.name, slot[nw++] = CP_GEAR;
+    if (steer.set)
+        wanted[nw] = steer.name, slot[nw++] = CP_STEER;
+    if (sval.set)
+        wanted[nw] = sval.name, slot[nw++] = CP_STEER_VALIDITY;
+    if (sstat.set)
+        wanted[nw] = sstat.name, slot[nw++] = CP_STEER_STATUS;
+
+    snprintf(path, sizeof(path), "%s/%s", dir, p->dbc_file);
+    dbc_signal_t found[CP_SIG_COUNT];
+    memset(found, 0, sizeof(found));
+    int nf = dbc_lookup_signals(path, wanted, nw, found, err, errlen);
+    if (nf < 0)
+        return false;
+    for (int i = 0; i < nw; i++)
+    {
+        if (!found[i].found)
+        {
+            if (err && errlen)
+                snprintf(err, errlen, "signal %s not found in %s", wanted[i], p->dbc_file);
+            return false;
+        }
+    }
+
+    // Build the per-role signal definitions.
+    for (int i = 0; i < nw; i++)
+    {
+        const int s = slot[i];
+        const dbc_signal_t *fs = &found[i];
+        signal_def_t *d = &p->defs[s];
+        strncpy(p->names[s], fs->name, DBC_NAME_MAX - 1);
+        d->name = p->names[s];
+        d->bus = (s == CP_SPEED) ? speed.bus : (s == CP_GEAR) ? gear.bus : (s == CP_STEER) ? steer.bus : (s == CP_STEER_VALIDITY) ? sval.bus : sstat.bus;
+        d->msg_id = fs->msg_id;
+        d->start_bit = fs->start_bit;
+        d->bit_len = fs->bit_len;
+        d->big_endian = fs->big_endian;
+        d->is_signed = fs->is_signed;
+        d->scale = fs->scale;
+        d->offset = fs->offset;
+        d->sna_raw = fs->sna_raw; // SIGNAL_NO_SNA if the DBC had none
+
+        if (s == CP_SPEED)
+        {
+            // Speed must be non-negative; upper bound from the DBC range when sane.
+            set_def_min_max(d, 0.0, (fs->dbc_max > 10.0 && fs->dbc_max < 1000.0) ? fs->dbc_max : 300.0);
+        }
+        else if (s == CP_STEER)
+        {
+            set_def_min_max(d, fs->dbc_min < fs->dbc_max ? fs->dbc_min : -820.0,
+                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 820.0);
+        }
+        else
+        {
+            set_def_min_max(d, fs->dbc_min < fs->dbc_max ? fs->dbc_min : 0.0,
+                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 7.0);
+        }
+    }
+
+    p->idx_speed = CP_SPEED;
+    p->idx_gear = gear.set ? CP_GEAR : -1;
+    p->idx_steer = steer.set ? CP_STEER : -1;
+    p->has_steer_validity = sval.set;
+    p->has_steer_status = sstat.set;
+    p->idx_steer_validity = sval.set ? CP_STEER_VALIDITY : -1;
+    p->idx_steer_status = sstat.set ? CP_STEER_STATUS : -1;
+
+    // Gear table: explicit gear_map wins, else derive it from the DBC VAL_ texts.
+    if (gear.set && p->gear_count == 0)
+    {
+        const dbc_signal_t *fg = NULL;
+        for (int i = 0; i < nw; i++)
+            if (slot[i] == CP_GEAR)
+                fg = &found[i];
+        if (fg)
+        {
+            for (int i = 0; i < fg->val_count && p->gear_count < CP_MAX_GEAR; i++)
+            {
+                uint8_t code = gear_code_from_text(fg->val_text[i]);
+                if (code == 0)
+                    continue;
+                p->gear_raw[p->gear_count] = fg->val_raw[i];
+                p->gear_code[p->gear_count] = code;
+                p->gear_count++;
+            }
+        }
+        if (p->gear_count == 0)
+        {
+            if (err && errlen)
+                snprintf(err, errlen, "no gear mapping for %s (DBC has no P/R/N/D VAL_ table; add gear_map=)",
+                         gear.name);
+            return false;
+        }
+    }
+
+    p->valid = true;
+    if (err && errlen)
+        err[0] = '\0';
+    return true;
+}
+
+uint8_t car_profile_gear(const car_profile_t *p, double decoded_gear)
+{
+    if (!p || !p->valid)
+        return 0;
+    const long long v = llround(decoded_gear);
+    for (int i = 0; i < p->gear_count; i++)
+    {
+        if ((long long)p->gear_raw[i] == v)
+            return p->gear_code[i];
+    }
+    return 0;
+}

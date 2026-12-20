@@ -20,6 +20,8 @@ struct VehicleSignals
     uint8_t gear; // CAN_GEAR_* (1=P 2=R 3=N 4=D)
     bool steerValid;
     float steerDeg; // DBC SCCM_steeringAngle sign
+    bool latAccelValid; // bridge derived it from speed + steering + car geometry
+    float latAccelMs2;  // kinematic bicycle model; advisory/expected value
     uint32_t ageMs; // report age at snapshot time
     uint32_t seq;
 };

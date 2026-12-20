@@ -1,0 +1,15 @@
+VERSION ""
+
+NS_ :
+BS_:
+
+BU_: ECU
+
+BO_ 256 EngineData: 8 ECU
+ SG_ VehicleSpeed : 7|16@0+ (0.01,0) [0|250] "mph" ECU
+ SG_ GearPos : 39|3@1+ (1,0) [0|7] "" ECU
+
+BO_ 512 Steering: 8 ECU
+ SG_ SteeringAngle : 0|16@1- (0.1,0) [-800|800] "deg" ECU
+
+VAL_ 256 GearPos 1 "P" 2 "R" 3 "N" 4 "D" 0 "SNA" 7 "INVALID" ;

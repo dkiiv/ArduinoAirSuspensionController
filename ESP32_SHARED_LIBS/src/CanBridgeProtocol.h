@@ -25,7 +25,7 @@
 #define CAN_BRIDGE_ROLE_CAN_BRIDGE 1
 
 // CANREPORT (cmd 40) args[] layout. All multi-byte fields are little-endian.
-#define CAN_REPORT_VERSION 1
+#define CAN_REPORT_VERSION 2
 
 enum
 {
@@ -35,6 +35,7 @@ enum
     CAN_REPORT_FLAG_STEER_VALID = 1u << 3, // steer_deg10 is fresh, plausible and the sensor says VALID
     CAN_REPORT_FLAG_BUS0_ALIVE = 1u << 4,  // frames on CAN0 within the alive timeout
     CAN_REPORT_FLAG_BUS1_ALIVE = 1u << 5,  // frames on CAN1 within the alive timeout
+    CAN_REPORT_FLAG_LAT_ACCEL_VALID = 1u << 6, // lat_accel_ms2 derived from speed + steering + car geometry
 };
 
 // Gear published in CAN_REPORT_OFF_GEAR: the DBC DI_gear encoding (1=P 2=R 3=N 4=D), 0 = unknown.
@@ -55,6 +56,7 @@ enum
 #define CAN_REPORT_OFF_STEER_DEG10 6  // i16 LE, 0.1 deg (positive = DBC SCCM_steeringAngle sign)
 #define CAN_REPORT_OFF_SEQ 8          // u32 LE, bridge uptime ms when the report was built
 #define CAN_REPORT_OFF_UPTIME_MS 12   // u32 LE
+#define CAN_REPORT_OFF_LAT_ACCEL_MS2 16 // i16 LE, lateral acceleration 0.01 m/s^2 (v^2*tan(steer/ratio)/wheelbase)
 
 typedef struct
 {
@@ -65,6 +67,7 @@ typedef struct
     int16_t steer_deg10;
     uint32_t seq;
     uint32_t uptime_ms;
+    int16_t lat_accel_ms2;
 } can_bridge_report_t;
 
 static inline uint16_t can_bridge_get_le16(const uint8_t *p)
@@ -130,6 +133,7 @@ static inline void can_bridge_encode_report(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], 
     can_bridge_put_le16(a + CAN_REPORT_OFF_STEER_DEG10, (uint16_t)r->steer_deg10);
     can_bridge_put_le32(a + CAN_REPORT_OFF_SEQ, r->seq);
     can_bridge_put_le32(a + CAN_REPORT_OFF_UPTIME_MS, r->uptime_ms);
+    can_bridge_put_le16(a + CAN_REPORT_OFF_LAT_ACCEL_MS2, (uint16_t)r->lat_accel_ms2);
 }
 
 // 1 if this is a valid CANREPORT packet, 0 otherwise.
@@ -145,5 +149,6 @@ static inline int can_bridge_decode_report(const uint8_t *pkt, size_t len, can_b
     r->steer_deg10 = (int16_t)can_bridge_get_le16(a + CAN_REPORT_OFF_STEER_DEG10);
     r->seq = can_bridge_get_le32(a + CAN_REPORT_OFF_SEQ);
     r->uptime_ms = can_bridge_get_le32(a + CAN_REPORT_OFF_UPTIME_MS);
+    r->lat_accel_ms2 = (int16_t)can_bridge_get_le16(a + CAN_REPORT_OFF_LAT_ACCEL_MS2);
     return r->version == CAN_REPORT_VERSION;
 }
