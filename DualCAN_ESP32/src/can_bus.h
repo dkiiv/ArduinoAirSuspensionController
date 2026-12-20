@@ -29,5 +29,9 @@ esp_err_t can_bus_init(can_bus_t *b, int bus_id, gpio_num_t tx_pin, gpio_num_t r
 // Non-blocking receive. Returns true when a frame was copied into *msg.
 bool can_bus_receive(can_bus_t *b, twai_message_t *msg);
 
+// Discard all currently queued RX frames on this bus (used after a receive stall: queued frames
+// have unknown receive time and must not be timestamped as fresh when finally drained).
+void can_bus_flush(can_bus_t *b);
+
 // Automatic bus-off recovery (call every loop pass). Never transmits.
 void can_bus_service(can_bus_t *b, uint32_t now_ms);

@@ -74,19 +74,26 @@ private:
     enum class GoalSource : uint8_t
     {
         User = 0,
-        Auto = 1,
-        Protective = 2,
+        HeightHold = 1,
+        Protective = 2, // min-ride air-up: survives CAUTION, cancelled OFF
+        Maintain = 3,   // legacy maintain-pressure auto-fill
+        Sensorless = 4, // legacy sensorless-leveling auto goal
+        RiseOnStart = 5, // deferred rise-on-start auto preset
     };
     std::atomic<uint8_t> goalSource{(uint8_t)GoalSource::User};
     std::atomic<bool> cancelGoalRequested{false};
     std::mutex goalMx; // serializes goal command / pending / arm state across tasks
+    bool twistAdjusted = false; // User goal carried parked ground-twist offsets
     bool pendingGoalValid = false;
     int pendingGoal = 0;
     bool pendingOnlyAirUp = false;
     uint8_t pendingSource = (uint8_t)GoalSource::User;
+    bool pendingTwistAdjusted = false;
     std::function<void()> pendingOnComplete;
-    bool initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, GoalSource source);
-    void armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source);
+    bool initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, GoalSource source,
+                                  bool twist = false);
+    void armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source,
+                         bool twist = false);
     void trackPressureStability();
     bool isPressureStable();
 
@@ -100,11 +107,27 @@ public:
     bool initPressureGoal(int newPressure, bool onlyAirUp, std::function<void()> onComplete = nullptr);
     // Automatic height-hold goal: refused if a goal routine is already running, cancellable.
     bool initPressureGoalAuto(int newPressure, bool onlyAirUp);
-    // Automatic protective air-up (min-ride floor): survives CAUTION, cancelled OFF.
+    // Automatic protective air-up (min-ride floor): survives CAUTION, cancelled OFF. Preempts a
+    // running non-protective automatic routine; never preempts an explicit User goal.
     bool initPressureGoalProtected(int newPressure);
-    // Cancel automatic goals (User goals untouched). keepProtective=true keeps a running/pending
-    // Protective goal (CAUTION); false cancels it too (OFF). Pending automatic goals are discarded.
+    // Specific automatic sources (cancellation/transition policy).
+    bool initPressureGoalMaintain(int newPressure);
+    bool initPressureGoalSensorless(int newPressure);
+    bool initPressureGoalRise(int newPressure);
+    // Explicit User preset goal carrying parked ground-twist offsets (revalidated when driving starts).
+    bool initPressureGoalTwisted(int newPressure);
+    // Cancel automatic goals (User goals untouched). keepProtective=true keeps running/pending
+    // Protective fills (CAUTION); false cancels them too (OFF). Pending automatic goals discarded.
     void cancelAutoGoalIfActive(bool keepProtective = false);
+    // Cancel height-hold-owned goals (HeightHold + Protective) active/pending, e.g. control disabled.
+    void cancelHeightHoldGoals();
+    // Cancel an in-flight legacy automatic goal when its feature is disabled.
+    void cancelMaintainGoal();
+    void cancelSensorlessGoal();
+    // Cancel active/pending twist-adjusted User goals (parked->driving transition).
+    void cancelTwistAdjustedGoalIfActive();
+    // Cancel every active/pending goal including User (sensor-mode unit change).
+    void cancelAllGoals();
     void loop();
     void readInputs();
     float readLevelSensorRaw();

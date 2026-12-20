@@ -42,7 +42,9 @@ bool vehicleSignalsBridgeConnected()
 void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
 {
     portENTER_CRITICAL(&vsMux);
-    if (!s_haveSeq || r.seq != s_lastSeq)
+    const bool seqAdvanced = !s_haveSeq || r.seq != s_lastSeq;
+    const bool sourceFresh = (uint32_t)r.sample_age_ms <= CAN_BRIDGE_REPORT_STALE_MS;
+    if (seqAdvanced)
     {
         s_lastSeq = r.seq;
         s_lastSeqChangeMs = nowMs;
@@ -52,8 +54,12 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
     s_reportAt = nowMs;
     s_haveReport = true;
     s_everReport = true;
-    s_lastFreshMs = nowMs;
+    // Only a report with an advancing sequence AND a fresh source sample updates healthy history
+    // and motion state. A frozen/repeated packet must not keep the 60 s grace alive or clear the
+    // motion latch.
+    if (seqAdvanced && sourceFresh)
     {
+        s_lastFreshMs = nowMs;
         const bool awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
         const bool speedValid = (r.flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
         const bool gearValid = (r.flags & CAN_REPORT_FLAG_GEAR_VALID) != 0;
@@ -62,8 +68,8 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
         {
             if ((speedValid && speedMs > 0.5f) || (gearValid && r.gear != CAN_GEAR_P))
                 s_motionLatched = true;
-            else if (speedValid && speedMs <= 0.2f && (!gearValid || r.gear == CAN_GEAR_P))
-                s_motionLatched = false;
+            else if (speedValid && speedMs <= 0.2f && gearValid && r.gear == CAN_GEAR_P)
+                s_motionLatched = false; // only valid speed + valid gear=P clears the motion latch
         }
     }
     portEXIT_CRITICAL(&vsMux);

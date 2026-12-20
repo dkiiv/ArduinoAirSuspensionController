@@ -261,9 +261,16 @@ bool isAnyWheelActive()
 }
 
 // function renamed to 'bag stretch'
-static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource)
+static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource, bool twistAdjusted)
 {
     Wheel *w = getWheel(wheelNum);
+    if (twistAdjusted)
+    {
+        // Parked twist-adjusted explicit preset: tagged so a parked->driving transition cancels it
+        // and the flat driving target can take over.
+        w->initPressureGoalTwisted(goal);
+        return;
+    }
     int belowP = getAirUpBagStretchTriggerBelowPressure();
     int unroll = getAirUpBagStretchPressure();
     // the functionality of this feature was changed a bit from the original idea. I've kind of deemed the original idea of 'going past the pressure' kind of useless on it's own, as it's just going to make almost every time you go to a preset be inaccurate.
@@ -280,7 +287,7 @@ static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource
     }
     else if (autoSource)
     {
-        w->initPressureGoalAuto(goal, false);
+        w->initPressureGoalRise(goal);
     }
     else
     {
@@ -311,16 +318,17 @@ static void loadProfileAirUpInternal(int profileIndex, bool autoSource)
                     p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]};
     // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
     // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
+    bool twistAdjusted = false;
     if (getheightSensorMode() && heightHoldEnabled())
     {
         if (!autoSource)
             heightHoldCancelAutoGoals(); // explicit user preset preempts any automatic hold goal
-        heightHoldAdjustPresetGoals(goals);
+        twistAdjusted = heightHoldAdjustPresetGoals(goals);
     }
-    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource);
-    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource);
-    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource);
-    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource);
+    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
+    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
+    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
+    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
 }
 
 void loadProfileAirUp(int profileIndex)
@@ -383,10 +391,12 @@ bool isVehicleInUse()
         if (v.speedValid && v.speedMs > 0.2f)
             return true;
     }
-#if !BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
-    return isVehicleOn(); // accessory wire builds
+#if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
+    return false; // BT-only board: phone / bridge state are the only in-use evidence
+#elif ACCESSORY_WIRE_FUNCTIONALITY
+    return isVehicleOn(); // accessory-wire builds: ACC wire is valid in-use evidence
 #else
-    return false;
+    return false; // no-ACC build (v2): no wire fallback; phone or bridge gear/speed only
 #endif
 }
 

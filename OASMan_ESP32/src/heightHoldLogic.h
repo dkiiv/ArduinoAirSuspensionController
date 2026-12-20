@@ -106,6 +106,7 @@ public:
 
     float twist() const { return twistW_; }
     bool twistValid() const { return twistValid_; }
+    bool driving() const { return driving_; }
     bool leakNoted(int i) const { return i >= 0 && i < HH_CORNERS && leak_[i]; }
 
 private:

@@ -165,6 +165,21 @@ static void test_edge_profile(void)
     check(dbc_lookup_signals("fixtures/edge/edge.dbc", wanted, 1, &bad, err, sizeof(err)) == 0 && !bad.found,
           "signal with out-of-range start bit (256) is rejected");
 
+    // Motorola signal at the end of a frame (55|16@0 occupies bytes 6-7): linear start+len > 64
+    // must not reject it; the sawtooth walk validates DLC instead.
+    const char *mwanted[1] = {"MotSig"};
+    dbc_signal_t mot;
+    check(dbc_lookup_signals("fixtures/edge/edge.dbc", mwanted, 1, &mot, err, sizeof(err)) == 1 && mot.found &&
+              mot.start_bit == 55 && mot.bit_len == 16 && mot.big_endian == 1,
+          "Motorola 55|16@0 near frame end accepted");
+    uint8_t md[8] = {0};
+    md[6] = 0x12;
+    md[7] = 0x34;
+    uint64_t mraw = 0;
+    check(signal_bit_extract(md, 8, 55, 16, true, &mraw) && mraw == 0x1234,
+          "Motorola 55|16 extracts 0x1234 from bytes 6-7 (DLC 8)");
+    check(!signal_bit_extract(md, 7, 55, 16, true, &mraw), "Motorola 55|16 rejected when DLC 7 (truncated)");
+
     // Signed SNA: raw 0xFF means -1 on an 8-bit signed signal -> SNA. Raw 10 -> +10 m/s.
     vehicle_state_t s;
     vehicle_state_init(&s, &g_edge);
@@ -382,6 +397,11 @@ static void test_report_packet(void)
           "auth packet: cmd 22, passkey LE, role byte, result waiting");
     check(auth[13] == 0x44 && auth[14] == 0x33 && auth[15] == 0x22 && auth[16] == 0x11,
           "auth packet: bridge key LE at args[9..12]");
+    check(can_bridge_ble_name_valid("OASMan") && can_bridge_ble_name_valid("OASM-123"),
+          "BLE name valid: lengths 6 and 8 accepted");
+    check(!can_bridge_ble_name_valid("OASM-1234") && !can_bridge_ble_name_valid("0123456789012345678901234567890") &&
+              !can_bridge_ble_name_valid(""),
+          "BLE name invalid: lengths 9, 31 and empty rejected");
     check(can_bridge_auth_result(auth, sizeof(auth)) == -1, "auth request classifies as waiting");
     auth[8] = 1;
     check(can_bridge_auth_result(auth, sizeof(auth)) == 1, "auth success classifies as 1");

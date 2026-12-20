@@ -160,14 +160,10 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             everActive_ = true;
             if (needAdoptTwist_)
                 adoptSince_ = in.nowMs;
-            return;
         }
-        if (everActive_ && in.nowMs - lastActiveAt_ < HH_ACTIVE_GRACE_MS)
-        {
-            if (needAdoptTwist_)
-                adoptSince_ = in.nowMs;
-            return;
-        }
+        // Safety floor is evaluated BEFORE activity/grace returns: a corner crossing min ride while
+        // any wheel/goal is active still gets an immediate air-up-only request (the wheel preempts
+        // conflicting automatic goals for a Protective fill).
         bool anyCautionFill = false;
         for (int i = 0; i < HH_CORNERS; i++)
         {
@@ -184,6 +180,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         {
             lastActionAt_ = in.nowMs;
             everAction_ = true;
+            stable_ = false;
+            stableSince_ = 0;
         }
         return;
     }
@@ -312,6 +310,38 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         }
     }
 
+    // ---- min-ride floor BEFORE any activity/grace returns: always urgent, raw reading, no filter or
+    // cooldown, AIR UP ONLY. A corner crossing the floor while another wheel/goal is active still
+    // emits a Protective request immediately.
+    bool minRideWant = false;
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
+        {
+            out.want[i] = true;
+            out.onlyAirUp[i] = true;
+            out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
+            out.reason[i] = HH_REASON_MIN_RIDE;
+            minRideWant = true;
+        }
+    }
+    if (minRideWant)
+    {
+        out.state = driving_ ? HH_DRIVING : HH_PARKED;
+        lastActionAt_ = in.nowMs;
+        everAction_ = true;
+        stable_ = false;
+        stableSince_ = 0;
+        if (in.anyActive)
+        {
+            lastActiveAt_ = in.nowMs;
+            everActive_ = true;
+        }
+        if (needAdoptTwist_)
+            adoptSince_ = in.nowMs;
+        return;
+    }
+
     // Any valve or goal routine running (manual move, preset load, our previous batch): wait.
     if (in.anyActive)
     {
@@ -407,28 +437,6 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     {
         tgt[i] = cornerTarget(i);
         err[i] = hs[i] - tgt[i];
-    }
-
-    // ---- min-ride floor (in use): always urgent, raw reading, no filter/cooldown, AIR UP ONLY ----
-    bool minRideWant = false;
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
-        {
-            out.want[i] = true;
-            out.onlyAirUp[i] = true;
-            out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
-            out.reason[i] = HH_REASON_MIN_RIDE;
-            minRideWant = true;
-        }
-    }
-    if (minRideWant)
-    {
-        lastActionAt_ = in.nowMs;
-        everAction_ = true;
-        stable_ = false;
-        stableSince_ = 0;
-        return;
     }
 
     const bool presetBypass = presetPending_;

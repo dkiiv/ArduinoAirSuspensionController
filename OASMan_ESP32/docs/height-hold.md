@@ -167,12 +167,22 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Integration points
 
-- `Wheel` goal provenance (`GoalSource::User / Auto / Protective`): every automatic caller (height hold,
-  legacy `maintainPressure()`, sensorless leveling, deferred `riseOnStart`) is marked automatic and is
-  refused while a routine is already running (never preempts an explicit user goal). OFF cancels all
-  automatic goals including protective fills; CAUTION cancels automatic hold/legacy goals but keeps a
-  running protective min-ride fill; pending automatic goals are discarded. Explicit user goals may cancel
-  and queue behind an active routine.
+- `Wheel` goal provenance (`GoalSource::User / HeightHold / Protective / Maintain / Sensorless / RiseOnStart`):
+  every automatic caller is marked automatic and refused while a routine is already running (never
+  preempts an explicit user goal). OFF cancels all automatic goals including protective fills; CAUTION
+  cancels automatic hold/legacy goals but keeps a running protective min-ride fill; pending automatic
+  goals are discarded. A min-ride Protective fill preempts a conflicting non-protective automatic goal
+  (cancels it, closes valves, then starts the air-up-only fill). Explicit user goals may cancel and queue
+  behind an active routine.
+- Transitions: disabling height hold (maintain-pressure off / safety mode / mode off) cancels height-hold
+  goals; disabling maintain-pressure/sensorless cancels their in-flight automatic goals; safety mode cancels
+  all automatic goals. Changing `heightSensorMode` cancels ALL active/pending goals (including User) before
+  the PSI↔height % unit switch. On parked→driving, active/pending twist-adjusted User preset goals and
+  automatic hold goals are cancelled (flat driving targets rebuild); on driving→parked automatic hold
+  goals are cancelled so twist adoption/reissue can run. Min-ride is evaluated before any activity/grace
+  return so a floor crossing is requested immediately even while another wheel is active.
+- `isVehicleInUse()`: phone or bridge gear≠P/speed>0 or (accessory-wire builds only) ACC wire or
+  motion-unresolved latch. BT-only and no-ACC (v2) builds do not get an always-true wire fallback.
 - `loadProfileAirUp()`: cancels an automatic hold goal, records the active profile (before any preset
   command height hold targets the configured **base profile**, not implicitly profile 0), and applies
   the accepted twist to height-mode goals. `loadProfileAirUpAuto()` is the cancellable automatic variant.
@@ -190,12 +200,12 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **72/72** checks over 19 scenarios:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **74/74** checks over 20 scenarios:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);
   no-speed-is-caution; twist edge cases (single-corner drop rejected, below-min re-adopts twist);
-  OFF load-then-leak; disable/re-enable cleanup; disabled.
+  OFF load-then-leak; disable/re-enable cleanup; min-ride during activity (normal + caution); disabled.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included.
 
 ## Open / limits

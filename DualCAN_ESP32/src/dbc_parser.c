@@ -133,15 +133,34 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
                              &sign, &scale, &offset, &mn, &mx, rest);
             if (got < 9)
                 continue;
-            if (len == 0 || len > 32 || start > 63 || start + len > 64)
+            if (len == 0 || len > 32 || start > 63)
                 continue;
             const bool be = (order == '0');
             if (!(order == '0' || order == '1') || !(sign == '-' || sign == '+'))
                 continue;
             if (!be && start + len > (unsigned)cur_dlc * 8)
-                continue; // Intel signal does not fit in the declared DLC
-            if (be && start >= (unsigned)cur_dlc * 8)
-                continue;
+                continue; // Intel signal does not fit in the declared DLC (linear bit range)
+            if (be)
+            {
+                // Motorola sawtooth: start is the MSB and the walk may leave the linear 64-bit bound
+                // (e.g. 55|16@0 occupies bytes 6-7). Validate that every walked bit fits the DLC.
+                unsigned bp = start;
+                bool fits = true;
+                for (unsigned i = 0; i < len; i++)
+                {
+                    if (bp >= (unsigned)cur_dlc * 8)
+                    {
+                        fits = false;
+                        break;
+                    }
+                    if ((bp & 7u) == 0)
+                        bp += 15;
+                    else
+                        bp -= 1;
+                }
+                if (!fits)
+                    continue; // Motorola signal does not fit in the declared DLC
+            }
             int idx = find_wanted(name, names, n);
             if (idx < 0)
                 continue;

@@ -1,6 +1,7 @@
 #include "ble.h"
 #include <CanBridgeProtocol.h>
 #include "../vehicleSignals.h"
+#include "../heightHold.h"
 
 #define ble2_new
 #ifdef ble2_new
@@ -364,7 +365,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
 
     if (att_handle == valve_control_characteristic_value_handle)
     {
-        if (isAuthed(con_handle))
+        // Bridge role is least-privilege: CANREPORT/auth only; never direct valve writes.
+        if (isAuthed(con_handle) && !isCanBridge(con_handle))
         {
             // for some reason some devices send less than the 4 bytes required for this (notably, only 1 byte gets sent from the mobile app). So this little trick gets us into a 4 byte buffer safely
             uint8_t valveControlBittsetArr[4] = {0};
@@ -514,13 +516,17 @@ void generateAdvData(String name)
         return;
     advDataGenerated = true;
 
-    uint8_t nameLength = name.length();
-    if (nameLength > 8)
-        nameLength = 8;
+    // Advertisement local-name field is bounded by the manifold BLE name limit (<= 8 chars; see
+    // CAN_BRIDGE_BLE_NAME_MAX). Truncate defensively so the AD structure lengths always match the
+    // bytes appended (a longer name used to corrupt the following UUID AD structure).
+    String advName = name;
+    if (advName.length() > CAN_BRIDGE_BLE_NAME_MAX)
+        advName = advName.substring(0, CAN_BRIDGE_BLE_NAME_MAX);
+    uint8_t nameLength = advName.length();
 
     adv_data.insert(adv_data.end(), {2, BLUETOOTH_DATA_TYPE_FLAGS, APP_AD_FLAGS});
     adv_data.insert(adv_data.end(), {(uint8_t)(nameLength + 1), BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME});
-    for (uint8_t c : name)
+    for (uint8_t c : advName)
     {
         adv_data.push_back(c);
     }
@@ -712,6 +718,14 @@ void ble_notify()
 void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
 {
     notifyKeepAlive();
+    // Least-privilege bridge role: an authenticated CAN bridge may send ONLY CANREPORT (auth is
+    // handled by the write callback). Ignore every UI/actuation/config/valve command from it.
+    if (isCanBridge(con_handle) && packet->cmd != BTOasIdentifier::CANREPORT)
+    {
+        Serial.printf("Ignoring cmd %u from CAN bridge handle %i (bridge role is CANREPORT-only)\n",
+                      (unsigned)packet->cmd, con_handle);
+        return;
+    }
     switch (packet->cmd)
     {
     case BTOasIdentifier::IDLE:
@@ -793,7 +807,14 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
 #if ENABLE_AIR_OUT_ON_SHUTOFF
             setairOutOnShutoff((flags & (1 << ConfigFlagsBit::CONFIG_AIR_OUT_ON_SHUTOFF)) != 0);
 #endif
-            setheightSensorMode((flags & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0);
+            const bool newHeightSensorMode = (flags & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0;
+            if (newHeightSensorMode != getheightSensorMode())
+            {
+                // PSI <-> height % units change: cancel ALL active/pending goals (including User)
+                // before switching so a stored target is never reinterpreted in the other unit.
+                heightHoldCancelAllGoals();
+            }
+            setheightSensorMode(newHeightSensorMode);
             setsafetyMode((flags & (1 << ConfigFlagsBit::CONFIG_SAFETY_MODE)) != 0);
             saveAuxillaryOutputPreference(*recpkt->_auxillaryOutputConfig());
 
@@ -844,12 +865,19 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         }
         break;
     case BTOasIdentifier::BROADCASTNAME:
-
-        if (((BroadcastNamePacket *)packet)->getBroadcastName() != getbleName())
         {
-            setbleName(((BroadcastNamePacket *)packet)->getBroadcastName());
-            Serial.print("new broacast name:");
-            Serial.println(getbleName());
+            String requestedName = ((BroadcastNamePacket *)packet)->getBroadcastName();
+            if (!can_bridge_ble_name_valid(requestedName.c_str()))
+            {
+                Serial.printf("Rejected BLE broadcast name (must be 1..%u chars)\n", (unsigned)CAN_BRIDGE_BLE_NAME_MAX);
+                break;
+            }
+            if (requestedName != getbleName())
+            {
+                setbleName(requestedName);
+                Serial.print("new broadcast name:");
+                Serial.println(getbleName());
+            }
         }
         break;
     case BTOasIdentifier::BP32PKT:

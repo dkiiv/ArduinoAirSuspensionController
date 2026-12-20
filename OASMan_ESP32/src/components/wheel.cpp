@@ -153,22 +153,42 @@ bool Wheel::isActive()
 
 bool Wheel::initPressureGoal(int newPressure, bool onlyAirUp, std::function<void()> onComplete)
 {
-    return this->initPressureGoalInternal(newPressure, onlyAirUp, std::move(onComplete), GoalSource::User);
+    return this->initPressureGoalInternal(newPressure, onlyAirUp, std::move(onComplete), GoalSource::User, false);
 }
 
 bool Wheel::initPressureGoal(int newPressure, std::function<void()> onComplete)
 {
-    return this->initPressureGoalInternal(newPressure, false, std::move(onComplete), GoalSource::User);
+    return this->initPressureGoalInternal(newPressure, false, std::move(onComplete), GoalSource::User, false);
 }
 
 bool Wheel::initPressureGoalAuto(int newPressure, bool onlyAirUp)
 {
-    return this->initPressureGoalInternal(newPressure, onlyAirUp, nullptr, GoalSource::Auto);
+    return this->initPressureGoalInternal(newPressure, onlyAirUp, nullptr, GoalSource::HeightHold, false);
 }
 
 bool Wheel::initPressureGoalProtected(int newPressure)
 {
-    return this->initPressureGoalInternal(newPressure, true, nullptr, GoalSource::Protective);
+    return this->initPressureGoalInternal(newPressure, true, nullptr, GoalSource::Protective, false);
+}
+
+bool Wheel::initPressureGoalMaintain(int newPressure)
+{
+    return this->initPressureGoalInternal(newPressure, true, nullptr, GoalSource::Maintain, false);
+}
+
+bool Wheel::initPressureGoalSensorless(int newPressure)
+{
+    return this->initPressureGoalInternal(newPressure, false, nullptr, GoalSource::Sensorless, false);
+}
+
+bool Wheel::initPressureGoalRise(int newPressure)
+{
+    return this->initPressureGoalInternal(newPressure, false, nullptr, GoalSource::RiseOnStart, false);
+}
+
+bool Wheel::initPressureGoalTwisted(int newPressure)
+{
+    return this->initPressureGoalInternal(newPressure, false, nullptr, GoalSource::User, true);
 }
 
 void Wheel::cancelAutoGoalIfActive(bool keepProtective)
@@ -187,18 +207,74 @@ void Wheel::cancelAutoGoalIfActive(bool keepProtective)
     }
 }
 
-void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source)
+void Wheel::cancelHeightHoldGoals()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load())
+    {
+        const uint8_t src = this->goalSource.load();
+        if (src == (uint8_t)GoalSource::HeightHold || src == (uint8_t)GoalSource::Protective)
+            this->cancelGoalRequested.store(true);
+    }
+    if (this->pendingGoalValid &&
+        (this->pendingSource == (uint8_t)GoalSource::HeightHold ||
+         this->pendingSource == (uint8_t)GoalSource::Protective))
+        this->pendingGoalValid = false;
+}
+
+void Wheel::cancelMaintainGoal()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load() &&
+        this->goalSource.load() == (uint8_t)GoalSource::Maintain)
+        this->cancelGoalRequested.store(true);
+    if (this->pendingGoalValid && this->pendingSource == (uint8_t)GoalSource::Maintain)
+        this->pendingGoalValid = false;
+}
+
+void Wheel::cancelSensorlessGoal()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load() &&
+        this->goalSource.load() == (uint8_t)GoalSource::Sensorless)
+        this->cancelGoalRequested.store(true);
+    if (this->pendingGoalValid && this->pendingSource == (uint8_t)GoalSource::Sensorless)
+        this->pendingGoalValid = false;
+}
+
+void Wheel::cancelTwistAdjustedGoalIfActive()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load() && this->goalSource.load() == (uint8_t)GoalSource::User &&
+        this->twistAdjusted)
+        this->cancelGoalRequested.store(true);
+    if (this->pendingGoalValid && this->pendingSource == (uint8_t)GoalSource::User && this->pendingTwistAdjusted)
+        this->pendingGoalValid = false;
+}
+
+void Wheel::cancelAllGoals()
+{
+    std::lock_guard<std::mutex> lk(goalMx);
+    if (flagStartPressureGoalRoutine[thisWheelNum].load())
+        this->cancelGoalRequested.store(true);
+    this->pendingGoalValid = false;
+}
+
+void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source,
+                            bool twist)
 {
     this->pressureGoal = (byte)newGoal;
     this->routineStartTime = millis();
     this->onlyAirUp = onlyAirUp;
     this->onPressureGoalComplete = std::move(onComplete);
     this->goalSource.store((uint8_t)source);
+    this->twistAdjusted = twist;
     this->cancelGoalRequested.store(false);
     flagStartPressureGoalRoutine[thisWheelNum] = true;
 }
 
-bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete, GoalSource source)
+bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::function<void()> onComplete,
+                                     GoalSource source, bool twist)
 {
     std::lock_guard<std::mutex> lk(goalMx);
     if (newPressure > (getheightSensorMode() ? getHeightSensorMax() * 1.03f : getbagMaxPressure()))
@@ -222,20 +298,41 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
         {
             if (flagStartPressureGoalRoutine[thisWheelNum].load())
             {
-                if (source != GoalSource::User)
-                    return true; // automatic: already a goal routine running, request is a no-op (not a failure)
-                // Explicit user goal: cancel the running routine (closes valves) and queue this goal
-                // to start as soon as the routine exits.
-                this->pendingGoal = newPressure;
-                this->pendingOnlyAirUp = onlyAirUp;
-                this->pendingSource = (uint8_t)GoalSource::User;
-                this->pendingOnComplete = std::move(onComplete);
-                this->pendingGoalValid = true;
-                this->cancelGoalRequested.store(true);
-                return true;
+                const uint8_t cur = this->goalSource.load();
+                if (source == GoalSource::User)
+                {
+                    // Explicit user goal: cancel the running routine (closes valves) and queue this goal
+                    // to start as soon as the routine exits.
+                    this->pendingGoal = newPressure;
+                    this->pendingOnlyAirUp = onlyAirUp;
+                    this->pendingSource = (uint8_t)GoalSource::User;
+                    this->pendingTwistAdjusted = twist;
+                    this->pendingOnComplete = std::move(onComplete);
+                    this->pendingGoalValid = true;
+                    this->cancelGoalRequested.store(true);
+                    return true;
+                }
+                if (source == GoalSource::Protective)
+                {
+                    if (cur == (uint8_t)GoalSource::Protective)
+                        return false; // already filling protectively
+                    if (cur == (uint8_t)GoalSource::User)
+                        return false; // never preempt an explicit user command; no-op
+                    // Preempt a conflicting automatic routine with the protective fill: cancel it
+                    // (valves close) and queue this protective goal for immediately after exit.
+                    this->pendingGoal = newPressure;
+                    this->pendingOnlyAirUp = true;
+                    this->pendingSource = (uint8_t)GoalSource::Protective;
+                    this->pendingTwistAdjusted = false;
+                    this->pendingOnComplete = nullptr;
+                    this->pendingGoalValid = true;
+                    this->cancelGoalRequested.store(true);
+                    return true;
+                }
+                return true; // automatic: already a goal routine running, request is a no-op (not a failure)
             }
             this->pendingGoalValid = false;
-            this->armGoalInternal(newPressure, onlyAirUp, std::move(onComplete), source);
+            this->armGoalInternal(newPressure, onlyAirUp, std::move(onComplete), source, twist);
             return true;
         }
     }
@@ -688,13 +785,15 @@ void Wheel::goalRoutine() {
                 const int g = this->pendingGoal;
                 const bool oa = this->pendingOnlyAirUp;
                 const uint8_t src = this->pendingSource;
-                // Never launch a queued automatic goal after a cancellation (defensive; automatic
-                // requests are refused while a routine is active and never queue).
-                if (!wasCancelled || src == (uint8_t)GoalSource::User)
+                const bool twist = this->pendingTwistAdjusted;
+                // Never launch a queued automatic goal after a cancellation, except a Protective fill
+                // that was explicitly queued to preempt an automatic routine (its pending entry is
+                // discarded on OFF by cancelAutoGoalIfActive(false)).
+                if (!wasCancelled || src == (uint8_t)GoalSource::User || src == (uint8_t)GoalSource::Protective)
                 {
                     auto cb = std::move(this->pendingOnComplete);
                     this->pendingGoalValid = false;
-                    this->armGoalInternal(g, oa, std::move(cb), (GoalSource)src);
+                    this->armGoalInternal(g, oa, std::move(cb), (GoalSource)src, twist);
                 }
                 else
                 {
@@ -742,7 +841,7 @@ void Wheel::maintainPressure() {
                     }
                     if (dif >= (getheightSensorMode() ? MAINTAIN_PRESSURE_THRESHOLD_LEVEL : MAINTAIN_PRESSURE_THRESHOLD_PSI))
                     {
-                        bool success = this->initPressureGoalAuto(this->directlySetPressure, true); // automatic air-up only; cancellable
+                        bool success = this->initPressureGoalMaintain(this->directlySetPressure); // automatic air-up only; cancellable
                         if (!success) {
                             Serial.println("Maintain pressure auto-disabled: failed to init pressure goal");
                             setmaintainPressure(false);
@@ -758,7 +857,7 @@ void Wheel::maintainPressure() {
                 // We are in pressure mode and we haven't captured a baseline and valves have been closed for 10 seconds longer than the time required to capture a baseline, lets do a more aggressive check for leaks solely based off the last loaded preset (ie the old way to do this)
                 int pressureDif = this->pressureGoal - this->getSelectedInputValue();
                 if (pressureDif >= MAINTAIN_PRESSURE_THRESHOLD_PSI) {
-                    bool success = initPressureGoalAuto(this->pressureGoal, true);
+                    bool success = initPressureGoalMaintain(this->pressureGoal);
                     if (!success) {
                         Serial.println("Maintain pressure auto-disabled (no baseline): failed to init pressure goal");
                         setmaintainPressure(false);
@@ -846,7 +945,7 @@ void Wheel::heightsensorlessLevelling() {
                 else
                 {
                     this->slLastCorrection = millis();
-                    bool success = this->initPressureGoalAuto(newTarget, false); // automatic (cancellable), raises OR lowers per sign of delta
+                    bool success = this->initPressureGoalSensorless(newTarget); // automatic (cancellable), raises OR lowers per sign of delta
                     if (!success) {
                         setsensorlessLeveling(false);
                         requestSendConfigBT(); // because we setsensorlessLeveling, ask BLE task to re-broadcast config so UIs reflect OFF

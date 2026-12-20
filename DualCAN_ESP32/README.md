@@ -96,8 +96,8 @@ The decoder is generic. To add a car:
    steering_status_ok=0          # value that means OK (default 0)
    wheelbase_m=2.875             # metres; 0 disables lateral acceleration
    steer_ratio=12.0              # steering wheel degrees per road-wheel degree (1.0 = DBC is road-wheel angle)
-   ble_name=OASMan-XXXX          # optional: exact manifold BLE name to attach to; match the manifold's saved bleName (default BT_NAME "OASMan" prefix if empty)
-   bridge_key=0x4F41534D         # optional: bridge-role auth key (must match manifold CAN_BRIDGE_AUTH_KEY)
+   ble_name=OASM-01             # REQUIRED for BLE: exact manifold bleName, 1..8 chars, not "OASMan"
+   bridge_key=0x12345678        # REQUIRED for BLE: unique bridge-role key; match manifold CAN_BRIDGE_AUTH_KEY
    ```
 
    Rules and limits of the profile/DBC support:
@@ -109,7 +109,8 @@ The decoder is generic. To add a car:
      `SNA` set the SNA raw value. Multiplexed signals (`SG_ ... m1 :` / `M :`) are skipped. If a signal
      name appears in several messages only the first match is used — pick unique signal names.
    - Speed is required; gear and steering are optional. A configured signal missing from the DBC is a
-     load error (printed on serial, bridge still runs and sends awake/bus-alive flags).
+     load error (printed on serial; the profile is invalid and the bridge keeps CAN alive but disables
+     BLE, like any unprovisioned profile).
    - Gear: P/R/N/D are derived from `VAL_` texts ending in `_P`/`_R`/`_N`/`_D` or plain `P`/`R`/`N`/`D`
      (or `PARK`/`REVERSE`/`NEUTRAL`/`DRIVE`), ignoring texts containing `SNA`/`INVALID`/`UNKNOWN`; or set
      `gear_map` explicitly (raw:letter pairs). `VAL_` text like `DI_GEAR_P` works out of the box.
@@ -211,7 +212,7 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-85 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+90 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -229,10 +230,14 @@ decoded values every 10 s. On the board:
   wheel.
 
 - **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg` sets a
-  unique `ble_name=` (exact manifold saved `bleName`, not the shared default `OASMan`) and a unique
-  non-zero `bridge_key=` (not `CAN_BRIDGE_DEFAULT_KEY`); build the manifold with the matching
-  `-DCAN_BRIDGE_AUTH_KEY=0x...` and set its saved `bleName` to the same name. For a deliberate
-  bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
+  unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact manifold
+  saved `bleName`, not the shared default `OASMan`) and a unique non-zero `bridge_key=` (not
+  `CAN_BRIDGE_DEFAULT_KEY`); build the manifold with the matching `-DCAN_BRIDGE_AUTH_KEY=0x...` and set
+  its saved `bleName` to the same name. The manifold also rejects BLE names longer than 8 chars. For a
+  deliberate bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
+- **BLE transport security (residual risk):** the GATT link is not bonded/encrypted; the UI passkey,
+  bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. Implement bonded LE
+  Secure Connections or an authenticated challenge/session before trusting it in hostile RF environments.
 - **CAN message integrity:** `DI_speed` (CRC) and `SCCM_steeringAngleSensor` (checksum/counter) fields in
   the Tesla DBC are **not validated** by the decoder. SNA, DLC, replay/repeat freshness (1 s) and
   plausibility ranges are checked, but plausible corrupted/replayed frames are accepted. Do not rely on
@@ -266,5 +271,5 @@ decoded values every 10 s. On the board:
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
 | `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 68 host checks (real opendbc DBC + generic fixture) |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 90 host checks (real opendbc DBC + generic + edge fixtures) |
 | `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |

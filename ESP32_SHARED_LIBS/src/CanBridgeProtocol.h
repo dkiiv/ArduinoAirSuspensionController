@@ -10,6 +10,7 @@
 // passkey as the phone app, but sets a role byte in the (otherwise zero) tail of the AuthPacket. The
 // manifold then knows this connection is the CAN bridge and does not count it as a phone/UI client.
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -39,6 +40,18 @@
 #ifndef CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING
 #define CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING 0
 #endif
+// Unique manifold BLE name limit: the manifold advertisement carries the legacy BT_NAME field of at
+// most 8 characters (matching is exact against this name). Names > 8 chars are rejected.
+#define CAN_BRIDGE_BLE_NAME_MAX 8
+static inline bool can_bridge_ble_name_valid(const char *s)
+{
+    if (!s || !*s)
+        return false;
+    size_t n = 0;
+    while (s[n])
+        n++;
+    return n <= CAN_BRIDGE_BLE_NAME_MAX;
+}
 
 // CANREPORT (cmd 40) args[] layout. All multi-byte fields are little-endian.
 #define CAN_REPORT_VERSION 3

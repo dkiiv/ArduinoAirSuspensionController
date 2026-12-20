@@ -69,28 +69,46 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   fires `vehicleSignalsOnBridgeDisconnect()` which drops the cached report and clears the connected flag.
   Bridge-side, each signal is only flagged valid for 1 s after its decoded CAN frame (bus alive 1 s, awake
   3 s); a current frame that is SNA/out-of-range/truncated invalidates that signal immediately instead of
-  leaving the previous value fresh.
+  leaving the previous value fresh. **Frozen/repeated or stale-source reports do not update healthy
+  history or motion state** (so they cannot refresh the 60 s grace or clear the motion latch). The bridge
+  flushes both RX queues after a >200 ms main-loop stall because queued classic-TWAI frames carry no
+  receive timestamp (prevents expired frames from being timestamped fresh on drain).
 - **Bridge loss = side of caution:** `vehicleSignalsCanCaution()` is true once a bridge has been seen and
   its data is now missing/stale/frozen, or CAN is awake while speed is invalid, or the car was last seen
   driving / not in P and then reports no CAN awake (total CAN loss is not confused with a parked sleep
-  until a fresh awake parked report is seen). The height-hold controller then enters CAUTION (no auto
-  vent, automatic goal cancelled, no twist adoption, min-ride air-up only — see `docs/height-hold.md`),
-  height hold also treats missing speed validity as caution, pressure-mode sensorless leveling pauses, and
-  `accessoryWireLoop()` keeps vehicle-on for a 60 s grace after the last bridge data instead of treating
-  the link drop as vehicle-off (no shutdown / air-out-on-shutoff from a lost bridge). The motion latch also
-  keeps `isVehicleInUse()` true until a fresh parked report, so no-phone/no-ACC CAN loss stays in CAUTION
+  until a fresh awake parked report with valid speed ≤0.2 m/s AND valid gear=P is seen). The height-hold
+  controller then enters CAUTION (no auto vent, automatic goal cancelled, no twist adoption, min-ride
+  air-up only — see `docs/height-hold.md`), height hold also treats missing speed validity as caution,
+  pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on for a 60 s grace
+  after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
+  air-out-on-shutoff from a lost bridge). The motion latch also keeps `isVehicleInUse()` true until a
+  fresh valid parked report (invalid gear does NOT clear it), so no-phone/no-ACC CAN loss stays in CAUTION
   with protective min-ride lift rather than OFF.
 - **Provisioning is fail-closed:** the bridge only starts BLE when `profile.cfg` has a non-empty
-  `ble_name` (not the shared default `OASMan`) and a non-zero `bridge_key` that is not
-  `CAN_BRIDGE_DEFAULT_KEY`; the manifold rejects the bridge role unless its build uses a matching
-  non-default `CAN_BRIDGE_AUTH_KEY`. Build a deliberate bench/setup exception with
-  `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1` on both sides. This makes cross-connection between two
-  identically-defaulted vehicles impossible by default; two installs copying the same custom values are
-  still the operator's responsibility to make unique per vehicle.
+  `ble_name` of 1..8 characters (the manifold advertisement carries at most 8; names > 8 are rejected by
+  the manifold and truncated defensively in the advertisement, and the shared default `OASMan` is
+  rejected) and a non-zero `bridge_key` that is not `CAN_BRIDGE_DEFAULT_KEY`; the manifold rejects the
+  bridge role unless its build uses a matching non-default `CAN_BRIDGE_AUTH_KEY`. Build a deliberate
+  bench/setup exception with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1` on both sides. This makes
+  cross-connection between two identically-defaulted vehicles impossible by default; two installs copying
+  the same custom values are still the operator's responsibility to make unique per vehicle.
+- **Least-privilege bridge role:** an authenticated bridge-role connection may send only `CANREPORT`
+  (and auth on the REST characteristic). All UI/actuation/config/reboot commands and direct valve
+  characteristic writes from a bridge handle are ignored. Bridge state is accepted only after exact
+  104-byte auth + matching bridge key + single bridge connection.
 - **Passkey:** both firmwares now default to `BLE_PASSKEY = 202778` in
   `ESP32_SHARED_LIBS/src/user_defines.h`, matching `origin/tesla`; the DualCAN default `CAN_BRIDGE_PASSKEY`
   is 202778 too. If the manifold app/NVS passkey was changed, build the bridge with
   `-DCAN_BRIDGE_PASSKEY=<value>`.
+- **BLE transport security (residual risk):** the manifold GATT link is not bonded/encrypted; the UI
+  passkey, bridge key and CANREPORT packets cross the existing unencrypted BLE connection. A nearby
+  attacker able to observe/capture traffic could impersonate a peer or inject vehicle state. Use only in
+  a trusted RF environment until LE Secure Connections/bonded characteristics or an authenticated session
+  challenge is implemented.
+- **No-ACC / BT-only builds:** `isVehicleInUse()` has NO always-true wire fallback. v2/no-ACC builds
+  consider the vehicle in use only with a connected phone app or fresh bridge gear≠P/speed>0 (or the
+  motion-unresolved latch); BT-only boards behave the same way. ACC-wire builds (v3/v4) additionally accept
+  the ACC wire.
 - **CAN message integrity gap (documented, not implemented):** the Tesla `DI_speed` (CRC) and
   `SCCM_steeringAngleSensor` (checksum/counter) messages carry integrity fields that the current bridge
   decoder does **not** validate. Plausible corrupted/replayed speed or steering frames can be accepted
@@ -133,13 +151,13 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 85/85 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+- `DualCAN_ESP32/test/run_tests.sh`: 90/90 checks (DBC parser on the real opendbc Tesla DBC + synthetic
   non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
   scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 72/72 checks over 19 scenarios for the height-hold controller; see
+- `OASMan_ESP32/test/run_tests.sh`: 74/74 checks over 20 scenarios for the height-hold controller; see
   `docs/height-hold.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~679 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):

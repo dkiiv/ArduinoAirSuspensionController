@@ -80,6 +80,18 @@ bool can_bus_receive(can_bus_t *b, twai_message_t *msg)
     return true;
 }
 
+void can_bus_flush(can_bus_t *b)
+{
+    if (!b || !b->handle)
+        return;
+    twai_message_t msg;
+    for (int i = 0; i < 256; i++)
+    {
+        if (twai_receive_v2(b->handle, &msg, 0) != ESP_OK)
+            break;
+    }
+}
+
 void can_bus_service(can_bus_t *b, uint32_t now_ms)
 {
     if (!b || !b->handle)

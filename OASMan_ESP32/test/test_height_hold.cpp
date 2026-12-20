@@ -686,6 +686,27 @@ static void test_reenable_cleanup(void)
           "re-enabled hold uses normal reason, not stale preset bypass");
 }
 
+static void test_min_ride_during_activity(void)
+{
+    printf("min-ride evaluated during wheel activity (normal + caution)\n");
+    Sim s;
+    s.run(22);
+    s.in.anyActive = true;
+    s.in.height[0] = 18.0f; // below min ride 20 while another wheel/goal is active
+    s.tick();
+    check(s.last.want[0] && s.last.onlyAirUp[0] && s.last.goal[0] >= 21 && s.last.reason[0] == HH_REASON_MIN_RIDE,
+          "normal: min-ride emits immediate air-up-only fill despite anyActive");
+
+    Sim c;
+    c.run(22);
+    c.in.canCaution = true;
+    c.in.anyActive = true;
+    c.in.height[0] = 18.0f;
+    c.tick();
+    check(c.last.state == HH_CAUTION && c.last.want[0] && c.last.onlyAirUp[0] && c.last.goal[0] >= 21,
+          "caution: min-ride emits immediate air-up-only fill despite anyActive");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -716,6 +737,7 @@ int main(void)
     test_twist_edge_cases();
     test_off_load_then_leak();
     test_reenable_cleanup();
+    test_min_ride_during_activity();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

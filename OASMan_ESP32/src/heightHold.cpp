@@ -82,6 +82,39 @@ void heightHoldCancelAutoGoals(bool keepProtective)
     }
 }
 
+void heightHoldCancelHeightHoldGoals()
+{
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        Wheel *w = getWheel(i);
+        if (w)
+            w->cancelHeightHoldGoals();
+    }
+}
+
+void heightHoldCancelAllGoals()
+{
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        Wheel *w = getWheel(i);
+        if (w)
+            w->cancelAllGoals();
+    }
+}
+
+void heightHoldOnDriveStateChange(bool nowDriving)
+{
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        Wheel *w = getWheel(i);
+        if (!w)
+            continue;
+        w->cancelAutoGoalIfActive(true); // cancels HeightHold/Maintain/Sensorless/Rise; keeps Protective
+        if (nowDriving)
+            w->cancelTwistAdjustedGoalIfActive();
+    }
+}
+
 bool heightHoldAdjustPresetGoals(int goals[4])
 {
     if (!heightHoldEnabled() || !isVehicleInUse())
@@ -131,7 +164,32 @@ void heightHoldLoop()
     s_logic.update(in, out);
     const float twist = s_logic.twist();
     const bool twistValid = s_logic.twistValid();
+    const bool nowDriving = s_logic.driving();
     hhUnlock();
+
+    // Control disabled (maintain-pressure off, safety mode, height mode off): cancel height-hold's
+    // automatic work so a correction cannot continue after control is disabled.
+    if (!in.enabled)
+        heightHoldCancelHeightHoldGoals();
+    // Legacy automatic features: cancel their in-flight goal when the feature is switched off or
+    // safety mode is enabled.
+    if (!getmaintainPressure() || getsafetyMode())
+        for (int i = 0; i < HH_CORNERS; i++)
+            if (getWheel(i))
+                getWheel(i)->cancelMaintainGoal();
+    if (!getsensorlessLeveling() || getsafetyMode())
+        for (int i = 0; i < HH_CORNERS; i++)
+            if (getWheel(i))
+                getWheel(i)->cancelSensorlessGoal();
+    if (getsafetyMode())
+        heightHoldCancelAutoGoals(false); // safety mode: no automatic actuation at all
+
+    // Parked<->driving transition: revalidate active/pending goals (cancel twist-adjusted parked
+    // work when driving starts; cancel automatic hold work in both directions so targets rebuild).
+    static bool s_wasDriving = false;
+    if (in.enabled && nowDriving != s_wasDriving)
+        heightHoldOnDriveStateChange(nowDriving);
+    s_wasDriving = in.enabled ? nowDriving : false;
 
     // Automatic goal cancellation policy:
     //  - vehicle OFF: cancel every automatic goal (including protective min-ride fills).

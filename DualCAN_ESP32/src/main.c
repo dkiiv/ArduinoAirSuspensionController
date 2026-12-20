@@ -41,6 +41,7 @@ static const char *TAG = "dualcan_bridge";
 
 #define REPORT_PERIOD_MS 100u
 #define RX_DRAIN_MAX 128
+#define RX_STALL_FLUSH_MS 200u // main-loop stall > this -> flush RX queues (no RX timestamps)
 
 static uint32_t now_ms(void)
 {
@@ -113,8 +114,9 @@ void app_main(void)
 #if CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING
     bleProvisioned = true;
 #else
-    bleProvisioned = profile.valid && profile.ble_name[0] && strcmp(profile.ble_name, "OASMan") != 0 &&
-                     profile.bridge_key != 0 && profile.bridge_key != (uint32_t)CAN_BRIDGE_DEFAULT_KEY;
+    bleProvisioned = profile.valid && can_bridge_ble_name_valid(profile.ble_name) &&
+                     strcmp(profile.ble_name, "OASMan") != 0 && profile.bridge_key != 0 &&
+                     profile.bridge_key != (uint32_t)CAN_BRIDGE_DEFAULT_KEY;
 #endif
     if (bleProvisioned)
     {
@@ -123,17 +125,30 @@ void app_main(void)
     }
     else
     {
-        ESP_LOGE(TAG, "BLE disabled: not provisioned. Set unique ble_name= (not 'OASMan') and bridge_key= "
-                      "(non-zero, not default) in profile.cfg and build the manifold with the matching "
-                      "-DCAN_BRIDGE_AUTH_KEY=...; or build this firmware with -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 "
-                      "for a deliberate bench setup.");
+        ESP_LOGE(TAG, "BLE disabled: not provisioned. Set unique ble_name= (1..%d chars, exact manifold bleName, "
+                      "not 'OASMan') and bridge_key= (non-zero, not default) in profile.cfg and build the manifold with "
+                      "the matching -DCAN_BRIDGE_AUTH_KEY=...; or build this firmware with "
+                      "-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 for a deliberate bench setup.",
+                 CAN_BRIDGE_BLE_NAME_MAX);
     }
     uint32_t last_report = 0;
     uint32_t last_stat = now_ms();
+    uint32_t last_rx_drain = now_ms();
     can_bridge_report_t last = {0};
     while (1)
     {
         const uint32_t now = now_ms();
+        // Backlog guard: the classic TWAI RX queue has no receive timestamp, so a main-loop stall
+        // would drain old frames timestamped "now" and make them look fresh. If the loop stalled,
+        // discard everything queued on both buses; only frames received after the stall are used.
+        if ((uint32_t)(now - last_rx_drain) > RX_STALL_FLUSH_MS)
+        {
+            ESP_LOGW(TAG, "RX drain stalled %lu ms -> flushing queued frames (cannot be trusted fresh)",
+                     (unsigned long)(uint32_t)(now - last_rx_drain));
+            can_bus_flush(&can0);
+            can_bus_flush(&can1);
+        }
+        last_rx_drain = now;
 
         for (int pass = 0; pass < RX_DRAIN_MAX; pass++)
         {

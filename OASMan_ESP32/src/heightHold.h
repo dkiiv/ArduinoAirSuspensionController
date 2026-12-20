@@ -22,3 +22,10 @@ bool heightHoldAdjustPresetGoals(int goals[4]);
 // Cancel every automatic goal routine (User goals untouched). keepProtective=true keeps a
 // running min-ride air-up fill during CAUTION; false cancels everything automatic (OFF).
 void heightHoldCancelAutoGoals(bool keepProtective = false);
+// Cancel height-hold-owned goals (HeightHold + Protective), e.g. when height hold becomes disabled.
+void heightHoldCancelHeightHoldGoals();
+// Cancel every active/pending goal including User goals (sensor-mode unit change from BLE task).
+void heightHoldCancelAllGoals();
+// Parked<->driving transition: cancel automatic goals (keeps protective) and, when driving starts,
+// cancel active/pending twist-adjusted User preset goals so flat driving targets take over.
+void heightHoldOnDriveStateChange(bool nowDriving);
