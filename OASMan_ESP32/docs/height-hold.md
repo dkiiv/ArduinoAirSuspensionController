@@ -147,7 +147,8 @@ is paused while caution is active.
   `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)`.
   This guard covers both the coarse drive loop and the fine-pulse phase (fine bursts accumulate actual
   valve-open time per direction until the 500 ms response window is reached; direction changes re-arm
-  the baseline).
+  the baseline). A trip in either phase also ends the routine's final cross-corner recheck rounds
+  (`heightGuardTripped`) so the same routine cannot re-enter the fine phase and vent again.
 - **Preset change while parked on a twist:** `loadProfileAirUp()` calls
   `heightHoldAdjustPresetGoals()` so the explicit goals go to `preset ± twist` (preserves the twist).
 - **Settling/cooldown:** waits for all wheels idle + 1.2 s grace; 2.5 s cooldown between automatic

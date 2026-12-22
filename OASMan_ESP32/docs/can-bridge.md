@@ -96,10 +96,12 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   speed validity as caution (this includes a bridge-less car: height hold still fills air-up-only but
   never auto vents), pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on
   for a 60 s grace after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
-  air-out-on-shutoff from a lost bridge).  The motion latch also keeps `isVehicleInUse()` true until a fresh valid parked report, a sustained
-  30 s of fresh reports with `awake=0` (car asleep/shut down clears the latch -> OFF, no valve activity),
-  or the bridge link drops (disconnect keeps the latch); invalid gear does NOT clear it, so
-  no-phone/no-ACC CAN loss stays in CAUTION with fill-only / protective min-ride lift rather than OFF.
+  air-out-on-shutoff from a lost bridge). The motion latch also keeps `isVehicleInUse()` true
+  **unless one of**: a fresh valid parked report (speed <=0.2 m/s, gear P); a sustained 30 s of fresh
+  reports with `awake=0` (car asleep/shut down -> latch clears, height hold OFF, no valve activity); note
+  a bridge link drop does **not** clear the latch (disconnect stays conservative). Invalid gear does NOT
+  clear it, so no-phone/no-ACC CAN loss stays in CAUTION with fill-only / protective min-ride lift rather
+  than OFF.
 - **Provisioning is fail-closed:** the bridge only starts BLE when `profile.cfg` has a non-empty
   `ble_name` of 1..8 characters (the manifold advertisement carries at most 8; names > 8 are rejected by
   the manifold and truncated defensively in the advertisement, and the shared default `OASMan` is

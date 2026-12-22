@@ -275,6 +275,7 @@ void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> o
     this->goalSource.store((uint8_t)source);
     this->twistAdjusted = twist;
     this->cancelGoalRequested.store(false);
+    this->heightGuardTripped = false;
     flagStartPressureGoalRoutine[thisWheelNum] = true;
 }
 
@@ -626,6 +627,7 @@ bool Wheel::achieveFineGoal()
                 if (guard.direction < 0)
                     this->undoVentWithAirUp(guard.accumulatedOpenMs);
             }
+            this->heightGuardTripped = true; // stop remaining FINAL_RECHECK rounds for this goal
             return false;
         }
 #endif
@@ -780,6 +782,7 @@ void Wheel::goalRoutine() {
                 valveWasOpened = false;
                 guard.reset();
                 cancelled = true;
+                this->heightGuardTripped = true;
                 break;
             }
 #endif
@@ -896,7 +899,8 @@ void Wheel::goalRoutine() {
         // re-read and re-correct for FINAL_RECHECK_ROUNDS synchronized rounds (a barrier per round keeps the
         // reads clean). See AI_TRAINING.md. Skipped when this goal was cancelled.
         const ModeTuning modeTune = getModeTuning(getheightSensorMode());
-        for (int rc = 0; rc < FINAL_RECHECK_ROUNDS && !cancelled && !cancelGoalRequested.load(); rc++)
+        for (int rc = 0; rc < FINAL_RECHECK_ROUNDS && !cancelled && !cancelGoalRequested.load() &&
+                        !this->heightGuardTripped; rc++)
         {
             double trueVal = this->waitForStableReading(modeTune.settleBand);
             if (cancelGoalRequested.load())

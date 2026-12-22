@@ -72,6 +72,7 @@ private:
     // mode is turned off; explicit User goals are still accepted.
     bool heightSensorFault = false;
     float heightSensorFaultValue = 0.0f;
+    bool heightGuardTripped = false; // this goal's coarse/fine guard tripped: stop recheck rounds too
     bool heightSensorFaultActive() const { return heightSensorFault; }
     void setHeightSensorFault(float reading);
     void updateHeightSensorFault();
