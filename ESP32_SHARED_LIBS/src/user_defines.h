@@ -85,10 +85,27 @@
 
 // pass key is 6 digits, add zeros to the beginning of it to make it 6 in total
 // For example, if your pass is 2027 please type 002027
+// CAN-bridge/Tesla branch uses 202778 (matches origin/tesla); the upstream mobile app default is
+// still 202777. Change this back to 202777 before an upstream PR (and rebuild DualCAN with the same).
 #define BLE_PASSKEY 202778
 
 /* turns on/off some test features for debug use. Best left false */
 #define TEST_MODE false
+
+/* Optional CAN bridge (ESP32-DualCAN) integration: vehicle signals over BLE, bridge-aware
+   vehicle-on / in-use gating, and the height-hold controller. 0 = normal upstream behavior;
+   1 = CAN bridge feature enabled (set this in the user settings file to opt in).
+   This branch is the Tesla installation and ships with it enabled; upstream PR default is 0. */
+#define ENABLE_CAN_BRIDGE 1
+
+/* Height-mode valve response guard (Wheel::goalRoutine): if a height-mode valve has been held
+   open this long and the height has not moved in the commanded direction by at least MIN_DELTA
+   (% height), the valve is closed, automatic height goals latch a sensor fault, and a vent is
+   undone with an equal air-up pulse. Tune on-car; disable with 0 ms if needed. */
+#define HEIGHT_VALVE_GUARD_MS 500
+#define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
+#define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f // psi moved in expected direction = air flowed despite no height response
+#define HEIGHT_SENSOR_FAULT_CLEAR_DELTA 1.0f // height % reading change that clears a latched fault
 
 /* LCD screen definitions */
 #define SCREEN_ENABLED true

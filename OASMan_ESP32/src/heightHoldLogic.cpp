@@ -139,9 +139,10 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     }
     hfAt_ = in.nowMs;
 
-    // ---- side of caution while in use: CAN bridge lost/stale, or no trustworthy speed evidence ----
-    // Never vent / never assume parked on untrusted data. Freeze automatic leveling and twist
-    // adoption; only the hard min-ride floor may add air (onlyAirUp).
+    // ---- side of caution while in use: no trustworthy speed/CAN evidence (bridge-less, bridge ---- 
+    // lost/stale, or speed invalid). Never vent and never adopt twist on untrusted data; automatic
+    // FILL-ONLY leveling toward the target is allowed (height hold can work bridgeless as long as it
+    // never airs out), plus the immediate min-ride floor.
     const bool inCaution = in.inUse && (in.canCaution || !in.speedValid);
     if (inCaution)
     {
@@ -154,12 +155,12 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         stable_ = false;
         stableSince_ = 0;
         haveRef_ = false; // references are not trustworthy across a CAN gap
+        if (needAdoptTwist_)
+            adoptSince_ = in.nowMs; // don't adopt twist while speed/CAN evidence is missing
         if (in.anyActive)
         {
             lastActiveAt_ = in.nowMs;
             everActive_ = true;
-            if (needAdoptTwist_)
-                adoptSince_ = in.nowMs;
         }
         // Safety floor is evaluated BEFORE activity/grace returns: a corner crossing min ride while
         // any wheel/goal is active still gets an immediate air-up-only request (the wheel preempts
@@ -182,6 +183,43 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             everAction_ = true;
             stable_ = false;
             stableSince_ = 0;
+            return;
+        }
+        // Fill-only leveling: below-target corners may be aired up toward the preset (+ last accepted
+        // twist); above-target corners are never vented on untrusted speed/CAN state. Respect
+        // activity/grace/cooldown like the normal paths.
+        if (in.anyActive)
+            return;
+        if (everActive_ && in.nowMs - lastActiveAt_ < HH_ACTIVE_GRACE_MS)
+            return;
+        const bool presetBypass = presetPending_;
+        const uint32_t cooldown = presetBypass ? 0u : HH_COOLDOWN_MS;
+        if (everAction_ && in.nowMs - lastActionAt_ < cooldown)
+            return;
+        bool any = false;
+        for (int i = 0; i < HH_CORNERS; i++)
+        {
+            const float tgt = cornerTarget(i);
+            const float err = in.height[i] - tgt;
+            if (err < -HH_DEADBAND_CAUTION)
+            {
+                out.want[i] = true;
+                out.onlyAirUp[i] = true;
+                out.goal[i] = (int)lroundf(tgt);
+                out.reason[i] = presetBypass ? HH_REASON_PRESET : HH_REASON_HOLD;
+                any = true;
+            }
+            // err > deadband: no vent in caution (speed/CAN evidence is untrusted)
+        }
+        if (any)
+        {
+            lastActionAt_ = in.nowMs;
+            everAction_ = true;
+            presetPending_ = false;
+        }
+        else if (presetBypass)
+        {
+            presetPending_ = false;
         }
         return;
     }

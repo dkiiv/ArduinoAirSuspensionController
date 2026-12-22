@@ -1,4 +1,5 @@
 #include "ble.h"
+#include <user_defines.h>
 #include <CanBridgeProtocol.h>
 #include "../vehicleSignals.h"
 #include "../heightHold.h"
@@ -291,21 +292,26 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
 {
     if (att_handle == rest_characteristic_value_handle)
     {
-        if (buffer_size == 0)
+        if (buffer_size == 0 || buffer_size > BTOAS_PACKET_SIZE)
         {
             return 0;
         }
 
-        // All BTOas packets are fixed 104 bytes. Require the exact ATT write length: a short write
-        // must not be zero-padded and parsed as a complete packet (truncated CANREPORT/auth).
-        if (buffer_size != BTOAS_PACKET_SIZE)
-        {
-            log_i("REST write rejected: length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
-            return 0;
-        }
+        // BTOas binary packets are fixed 104 bytes. Reject short writes EXCEPT the two legacy
+        // string commands the mobile app still sends as short raw writes (BROADCASTNAME,
+        // UPDATESTATUSREQUEST): zero-pad only those; reject every other short write (truncated
+        // auth / CANREPORT must not be zero-padded and parsed as a full packet).
         static BTOasPacket rxRestPacket;
         memset(&rxRestPacket, 0, sizeof(rxRestPacket));
-        memcpy(&rxRestPacket, buffer, BTOAS_PACKET_SIZE);
+        const uint16_t copyLen = buffer_size < BTOAS_PACKET_SIZE ? buffer_size : BTOAS_PACKET_SIZE;
+        memcpy(&rxRestPacket, buffer, copyLen);
+        if (copyLen < BTOAS_PACKET_SIZE &&
+            (copyLen < 4 || (rxRestPacket.cmd != BTOasIdentifier::BROADCASTNAME &&
+                             rxRestPacket.cmd != BTOasIdentifier::UPDATESTATUSREQUEST)))
+        {
+            log_i("REST write rejected: short length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
+            return 0;
+        }
         if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
             rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
         if (isAuthed(con_handle))
@@ -322,6 +328,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 // AUTH REQUEST
                 if (ap->getBlePasskey() == getblePasskey())
                 {
+#if ENABLE_CAN_BRIDGE
                     const bool wantsBridge =
                         rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i == CAN_BRIDGE_ROLE_CAN_BRIDGE;
                     uint32_t bridgeKey = 0;
@@ -350,6 +357,11 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                             addCanBridge(con_handle);
                         }
                     }
+#else
+                    // Optional CAN-bridge feature disabled: normal upstream UI auth only.
+                    ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
+                    addAuthed(con_handle);
+#endif
                 }
                 else
                 {
@@ -511,11 +523,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
 static std::vector<uint8_t> adv_data;
 void generateAdvData(String name)
 {
-    static bool advDataGenerated = false;
-    if (advDataGenerated)
-        return;
-    advDataGenerated = true;
-
+    adv_data.clear();
     // Advertisement local-name field is bounded by the manifold BLE name limit (<= 8 chars; see
     // CAN_BRIDGE_BLE_NAME_MAX). Truncate defensively so the AD structure lengths always match the
     // bytes appended (a longer name used to corrupt the following UUID AD structure).
@@ -531,6 +539,18 @@ void generateAdvData(String name)
         adv_data.push_back(c);
     }
     adv_data.insert(adv_data.end(), {17, BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS, 0xf0, 0x25, 0xb6, 0x15, 0x3d, 0x3e, 0xb2, 0x9e, 0x91, 0x44, 0xb4, 0xd3, 0xc8, 0x25, 0x94, 0x67}); // 128-bit Service UUIDs (complete list)
+}
+
+// Rebuild and re-apply the advertisement (local name + OASMan 128-bit service UUID). Needed when
+// the BLE name is changed via BROADCASTNAME so the bridge's exact-name scan sees the new name
+// without requiring a manifold reboot.
+static void refreshAdvData()
+{
+    gap_advertisements_enable(false);
+    gap_set_local_name(getbleName().c_str());
+    generateAdvData(getbleName());
+    gap_advertisements_set_data(adv_data.size(), adv_data.data());
+    gap_advertisements_enable(true);
 }
 
 void ble_setup()
@@ -561,11 +581,7 @@ void ble_setup()
 
     gap_advertisements_set_params(adv_int_min, adv_int_max, adv_type, 0, null_addr, 0x07, 0x00);
 
-    generateAdvData(getbleName());
-
-    // Apply adv data
-    gap_advertisements_set_data(adv_data.size(), adv_data.data());
-    gap_advertisements_enable(true);
+    refreshAdvData();
 
     // Initialize characteristic data
     IdlePacket idlepacket;
@@ -808,12 +824,14 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
             setairOutOnShutoff((flags & (1 << ConfigFlagsBit::CONFIG_AIR_OUT_ON_SHUTOFF)) != 0);
 #endif
             const bool newHeightSensorMode = (flags & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0;
+#if ENABLE_CAN_BRIDGE
             if (newHeightSensorMode != getheightSensorMode())
             {
                 // PSI <-> height % units change: cancel ALL active/pending goals (including User)
                 // before switching so a stored target is never reinterpreted in the other unit.
                 heightHoldCancelAllGoals();
             }
+#endif
             setheightSensorMode(newHeightSensorMode);
             setsafetyMode((flags & (1 << ConfigFlagsBit::CONFIG_SAFETY_MODE)) != 0);
             saveAuxillaryOutputPreference(*recpkt->_auxillaryOutputConfig());
@@ -867,14 +885,17 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
     case BTOasIdentifier::BROADCASTNAME:
         {
             String requestedName = ((BroadcastNamePacket *)packet)->getBroadcastName();
+#if ENABLE_CAN_BRIDGE
             if (!can_bridge_ble_name_valid(requestedName.c_str()))
             {
                 Serial.printf("Rejected BLE broadcast name (must be 1..%u chars)\n", (unsigned)CAN_BRIDGE_BLE_NAME_MAX);
                 break;
             }
+#endif
             if (requestedName != getbleName())
             {
                 setbleName(requestedName);
+                refreshAdvData();
                 Serial.print("new broadcast name:");
                 Serial.println(getbleName());
             }

@@ -246,6 +246,10 @@ decoded values every 10 s. On the board:
 - **Passkey alignment:** bridge default `CAN_BRIDGE_PASSKEY` (202778) now matches the shared
   `BLE_PASSKEY` default in `ESP32_SHARED_LIBS/src/user_defines.h` (202778, same as `origin/tesla`). If the
   manifold passkey was changed in the app/NVS, rebuild the bridge with `-DCAN_BRIDGE_PASSKEY=<value>`.
+  The upstream mobile app default is still 202777; this 202778 default is a Tesla-branch choice and is
+  documented to be reverted to 202777 before an upstream PR (with the DualCAN build matching).
+- **Manifold opt-in:** the manifold must be built with `ENABLE_CAN_BRIDGE 1` in `user_defines.h` for the
+  bridge role / CANREPORT / height-hold integration to be active; `0` is the upstream-compatible default.
 
 ## Not yet done / next
 

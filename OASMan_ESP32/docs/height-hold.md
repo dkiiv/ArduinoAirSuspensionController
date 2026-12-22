@@ -4,10 +4,18 @@ New controller added on top of `main` alongside the CAN bridge: `src/heightHoldL
 host-tested) and `src/heightHold.*` (manifold glue + `task_heightHold`, 5 Hz). It replaces the simple
 per-wheel `Wheel::maintainPressure()` behaviour for height-sensor cars.
 
-**Enabled when:** `heightSensorMode` is on **and** `maintainPressure` is on **and** `safetyMode` is off.
-With `maintainPressure` off nothing changes (manual presets only). Pressure mode is not completely
-untouched: legacy `maintainPressure()` (fill-only) is gated by `isVehicleInUse()`, and sensorless
-leveling (`heightsensorlessLevelling()`) is paused while OFF or in CAN caution (it can fill and vent).
+**Feature flag:** everything in this document (height hold, CAN-bridge-aware gating, deferred
+`riseOnStart`) is compiled only when `ENABLE_CAN_BRIDGE` is `1` in `ESP32_SHARED_LIBS/src/user_defines.h`.
+`0` is the upstream-compatible default (legacy `Wheel::maintainPressure()` / sensorless / immediate
+`riseOnStart`, no bridge role). This Tesla branch ships with `ENABLE_CAN_BRIDGE 1`.
+
+**Enabled when:** `ENABLE_CAN_BRIDGE` is `1` **and** `heightSensorMode` is on **and** `maintainPressure` is
+on **and** `safetyMode` is off. With `maintainPressure` off nothing changes (manual presets only).
+Pressure mode is not completely untouched: legacy `maintainPressure()` (fill-only) is gated by
+`isVehicleInUse()`, and sensorless leveling (`heightsensorlessLevelling()`) is paused while OFF or in
+CAN caution (it can fill and vent). With `ENABLE_CAN_BRIDGE 0`, every `#if ENABLE_CAN_BRIDGE` gate below is
+removed and behavior matches upstream `main`. The height-mode valve response guard is part of the same
+feature flag.
 
 ## What existed before on main
 
@@ -32,7 +40,7 @@ lifecycle behaviour. Automatic air-up, height holding and the compressor use the
 - **OFF: no valve and no compressor activity from the controller/compressor**, even below min ride. The
   leak is only noted (serial log + sticky flag) and is lifted immediately when the vehicle turns ON.
   Explicit user commands still work (phone app connected = ON; `airOutOnShutoff` still calls
-  `loadProfileAirUp(0)` when off).
+  `loadProfileAirOut()` when off and does **not** make profile 0 the active height-hold preset).
 
 ## Behaviour
 
@@ -46,36 +54,43 @@ lifecycle behaviour. Automatic air-up, height holding and the compressor use the
   a leak and is still not aired. After a load stabilizes (heights stable for 4 s with pressure above the
   old baseline) the OFF baseline is refreshed, so a leak that follows the load is still detected.
 - RF preset buttons are also gated OFF (`isVehicleInUse()`), since RF is not part of the ON definition.
-  `airOutOnShutoff` remains the one intentional opt-in OFF air-down (it calls `loadProfileAirUp(0)` in the
+  `airOutOnShutoff` remains the one intentional opt-in OFF air-down (it calls `loadProfileAirOut()` in the
   shutdown routine and requires its enable setting + e-brake/GPS conditions).
 
-### CAUTION (CAN bridge data was present and is now lost / stale / untrustworthy, or speed is not valid)
+### CAUTION (no trustworthy speed/CAN evidence: bridge-less, bridge lost/stale, or speed invalid)
 `vehicleSignalsCanCaution()` becomes true once a bridge has been seen and any of these hold: the BLE link
 is disconnected, the last CANREPORT is older than 1 s, the report sequence stopped advancing, the report's
 oldest source sample makes the end-to-end age exceed 1 s, CAN is awake while the speed signal is invalid,
 or the car was last seen driving / not in P and later reports no CAN awake (total CAN loss is not proof
-of a parked car; only a fresh awake parked report clears the latch). While in use, the controller then
-operates on the side of caution:
+of a parked car; only a fresh awake parked report clears the latch). CAUTION is also entered whenever
+`speedValid` is false — including cars with no CAN bridge at all (height hold is allowed to work bridgeless
+**fill-only**). While in use, the controller then operates on the side of caution:
 
-- **Never vents and makes no hold corrections** — it does not assume the car is parked/moving and never
-  airs down on untrusted data. Any automatic (height-hold or legacy) goal already in flight is cancelled
+- **Never vents** — it does not assume the car is parked/moving and never airs down on untrusted/missing
+  data. Any automatic (height-hold or legacy) goal already in flight is cancelled
   (`cancelAutoGoalIfActive(true)`): the wheel routine stops, closes its valves and does not run the final
   recheck/vent rounds. **Exception:** a protective min-ride air-up fill (`GoalSource::Protective`,
   `onlyAirUp`) is explicitly kept running through CAUTION so the floor lift completes; it is cancelled
   on OFF. Explicit user commands are not cancelled.
+- **Fill-only leveling is allowed** — below-target corners are filled air-up only
+  (`onlyAirUp=true`, deadband `HH_DEADBAND_CAUTION` 4 %, same cooldown/grace as normal paths) toward the
+  preset (plus the last accepted twist); above-target corners do nothing (no vent). This is what lets
+  height hold work without the CAN bridge: the bridge is the car-status "eyes" for *venting* decisions,
+  not for raising a low corner.
 - **No twist adoption** — targets keep the last accepted twist state.
-- **Only the hard min-ride floor lifts** (air up only). Its goal is clamped to at least
+- **Hard min-ride floor** still lifts immediately (air up only), goal clamped to at least
   `minRide + 1 %` and at least current height + 0.5 %, so it can never command a descent; the wheel
-  receives `onlyAirUp = true`.
+  receives `onlyAirUp = true` + `GoalSource::Protective`. Min-ride is evaluated before activity/grace
+  returns so a floor crossing is requested immediately even while another wheel is active.
 - Pressure/moving references are dropped (`haveRef_ = false`); the state resumes normal PARKED/DRIVING
   logic automatically when a fresh, valid CAN report returns.
-- Serial: `HEIGHTHOLD: CAUTION (no speed/CAN evidence: no auto vent, min-ride lift only)`.
+- Serial: `HEIGHTHOLD: CAUTION (no speed/CAN evidence: fill-only, no auto vent)`.
 
 Caution is entered when `inUse` and either `vehicleSignalsCanCaution()` is true or **speed is not valid**
 (even if no bridge has been seen yet, e.g. a Tesla with a dead bridge and a connected phone, or an
-ACC-only build without a bridge). Missing speed is never treated as "parked". If the bridge last
-reported driving / not in P and then the link drops or CAN goes all-zero, the motion latch keeps the
-vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with protective min-ride lift
+ACC-only build without a bridge). Missing speed is never treated as "parked" (never vent). If the bridge
+last reported driving / not in P and then the link drops or CAN goes all-zero, the motion latch keeps the
+vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with fill-only/min-ride protection
 instead of selecting OFF; only a fresh awake parked report (speed ≤0.2 m/s, gear P) clears the latch.
 
 CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
@@ -107,9 +122,24 @@ is paused while caution is active.
   reading, no filter/cooldown), while ON. The goal is `max(preset ± twist, minRide + 1 %, height + 0.5 %)`
   and is marked `onlyAirUp` + `GoalSource::Protective`, so the min-ride path can never vent and the fill
   survives CAUTION (it is cancelled OFF).
-- **Above target:** height is the control variable — any corner above target by more than the deadband
+- Above target: height is the control variable — any corner above target by more than the deadband
   is vented back to target, whether the excess height came from thermal expansion, unloading or
-  anything else. Pressure rising without a height change causes no vent and no fill.
+  anything else. Pressure rising without a height change causes no vent and no fill. Vents (and fills) in
+  height mode are protected by the **height valve response guard** below.
+- **Height valve response guard:** while a height-mode valve is held open, the measured height must move
+  in the commanded direction by at least `HEIGHT_VALVE_GUARD_MIN_DELTA` within `HEIGHT_VALVE_GUARD_MS`
+  (500 ms default). If it does not (no change OR wrong-direction change), the routine closes the valve and
+  stops. It latches a per-wheel **height sensor fault** only when the reading moved the wrong way or when
+  bag pressure shows air actually flowed (`HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA` in the expected direction)
+  while height did not respond — no height change AND no pressure change is treated as no flow (empty tank /
+  stuck valve), so a later retry/min-ride can still work. On a sensor fault during a **vent only**, the
+  opposite (air-up) valve is opened for the same duration (capped 1 s) to undo the bad movement; filling is
+  never "undone" by venting. While the fault is latched, automatic height goals for that wheel are refused
+  (`initPressureGoalAuto` / `Protective` / `Maintain` / `Sensorless` / `RiseOnStart` return false); explicit
+  **User** goals are still executed. The fault clears automatically when height mode is turned off or the
+  raw height reading changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %) while the wheel is idle. Serial:
+  `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)`.
+  This is a coarse-phase guard; the fine-pulse phase is bounded by `FINE_PULSE_MAX_TRIES` / burst size.
 - **Preset change while parked on a twist:** `loadProfileAirUp()` calls
   `heightHoldAdjustPresetGoals()` so the explicit goals go to `preset ± twist` (preserves the twist).
 - **Settling/cooldown:** waits for all wheels idle + 1.2 s grace; 2.5 s cooldown between automatic
@@ -123,14 +153,18 @@ is paused while caution is active.
   cooldown; goals = new preset; the explicit `loadProfileAirUp` goals also run).
 - First 8 s after starting to drive are not corrected (pull-away / leaving a twist spot).
 - Coming to a stop: no corrections while stopping; after 2.5 s below 0.2 m/s the controller parks and
-  re-measures twist. If the CAN speed signal is lost while driving, the controller enters CAUTION (no
-  automatic vent/hold, min-ride lift only) rather than guessing "parked".
+  re-measures twist. If the CAN speed signal is lost while driving, the controller enters CAUTION
+  (fill-only, never auto vent) rather than guessing "parked".
 
 ### Preset changes
 `loadProfileAirUp(profileIndex)` records the active profile index (`getActiveProfileIndex()`) and
 still issues the per-wheel goals. In height mode with the controller active, parked goals get the
 accepted twist added; driving goals stay flat. The controller detects the new target preset by itself,
 re-baselines and holds it (including retrying a corner that failed to reach it, e.g. empty tank).
+Internal air-out (`airOutWithSafetyCheck()` / e-brake double-lock) calls `loadProfileAirOut()`: it loads
+profile 0's goals for the air-out command but **does not** record profile 0 as the active ride profile
+and does not apply twist offsets, so the next height-hold session targets the last real preset (or the
+configured base profile), not air-out.
 
 ## Logs (serial)
 
@@ -140,6 +174,7 @@ HEIGHTHOLD: leak/sag noted on REAR_DRIVER h=43.0 p=80.0 (vehicle OFF - no air ad
 HEIGHTHOLD: REAR_PASSENGER -> 50% (load, h=44.0)
 HEIGHTHOLD: DRIVING (vehicle ON, twist=0.0 (none))
 HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
+Wheel 0: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)
 ```
 
 ## Tunables (`src/heightHoldLogic.h`)
@@ -148,6 +183,7 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 |---|---|---|
 | `HH_DEADBAND_PARKED` | 2.5 % | height error ignored while parked |
 | `HH_DEADBAND_DRIVE` | 4.0 % | filtered height error ignored while driving |
+| `HH_DEADBAND_CAUTION` | 4.0 % | height error ignored without speed/CAN evidence (fill-only) |
 | `HH_DEADBAND_PRESET` | 2.0 % | deadband after a preset change |
 | `HH_TWIST_MIN_ABS` | 2.0 % | minimum diagonal magnitude accepted as spot twist |
 | `HH_TWIST_RESID_MAX` | 1.5 % | max residual after plane+twist to accept a twist |
@@ -165,13 +201,24 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 | `HH_DRIVE_FILTER_TAU_MS` | 3000 ms | height filter while driving |
 | `HH_PARK_FILTER_TAU_MS` | 400 ms | height filter while parked |
 
+Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged (0 disables) |
+| `HEIGHT_VALVE_GUARD_MIN_DELTA` | 0.15 % | minimum height movement in the commanded direction within the guard window |
+| `HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA` | 1.0 psi | expected-direction bag pressure movement that proves air flowed despite no height response (latches sensor fault) |
+| `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` | 1.0 % | raw height change that clears a latched sensor fault (while idle) |
+
 ## Integration points
 
 - `Wheel` goal provenance (`GoalSource::User / HeightHold / Protective / Maintain / Sensorless / RiseOnStart`):
   every automatic caller is marked automatic and refused while a routine is already running (never
   preempts an explicit user goal). OFF cancels all automatic goals including protective fills; CAUTION
-  cancels automatic hold/legacy goals but keeps a running protective min-ride fill; pending automatic
-  goals are discarded. A min-ride Protective fill preempts a conflicting non-protective automatic goal
+  cancels automatic hold/legacy goals that could vent but keeps running/pending protective min-ride fills
+  and automatic fills that are air-up only (`onlyAirUp`, including bridgeless fill-only leveling); pending
+  automatic goals not kept are discarded. A min-ride Protective fill preempts a conflicting
+  non-protective automatic goal
   (cancels it, closes valves, then starts the air-up-only fill). Explicit user goals may cancel and queue
   behind an active routine.
 - Transitions: disabling height hold (maintain-pressure off / safety mode / mode off) cancels height-hold
@@ -186,9 +233,12 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 - `loadProfileAirUp()`: cancels an automatic hold goal, records the active profile (before any preset
   command height hold targets the configured **base profile**, not implicitly profile 0), and applies
   the accepted twist to height-mode goals. `loadProfileAirUpAuto()` is the cancellable automatic variant.
-- Cold-boot `riseOnStart` is deferred (`requestRiseOnStart()` / `riseOnStartLoop()`): it loads the preset
-  automatically (`loadProfileAirUpAuto`) only after 1.5 s of stable vehicle-in-use with **fresh valid
-  bridge speed evidence** and no CAN caution, so it cannot air down while OFF or on missing/untrusted data.
+  Internal air-out uses `loadProfileAirOut()` and does not record profile 0 as the active profile.
+- Cold-boot `riseOnStart` (only when `ENABLE_CAN_BRIDGE 1`) is deferred (`requestRiseOnStart()` /
+  `riseOnStartLoop()`): it loads the preset automatically (`loadProfileAirUpAuto`) only after 1.5 s of
+  stable vehicle-in-use with **fresh valid bridge speed evidence** and no CAN caution, so it cannot air
+  down while OFF or on missing/untrusted data and **requires the CAN bridge**. With `ENABLE_CAN_BRIDGE 0`
+  it loads the preset immediately at boot like upstream `main`.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
   caution.
 - `Compressor`: automatic compressor requires `isVehicleOn() && isVehicleInUse()`; `isVehicleOn()` is
@@ -200,19 +250,25 @@ HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **74/74** checks over 20 scenarios:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **77/77** height-hold checks over 22
+  scenarios (previous 20 plus bridgeless fill-only / never-vent checks) and **13/13** valve-guard checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);
-  no-speed-is-caution; twist edge cases (single-corner drop rejected, below-min re-adopts twist);
-  OFF load-then-leak; disable/re-enable cleanup; min-ride during activity (normal + caution); disabled.
-- `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included.
+  no-speed-is-caution (fill-only bridgeless, never vent); twist edge cases (single-corner drop rejected,
+  below-min re-adopts twist); OFF load-then-leak; disable/re-enable cleanup; min-ride during activity
+  (normal + caution); disabled; valve guard timing/direction/undo-fault rules/32-bit wrap.
+- `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
+  `ENABLE_CAN_BRIDGE 1`; builds with `ENABLE_CAN_BRIDGE 0` restore the upstream code path).
 
 ## Open / limits
 
 - Not yet field-tested in the car; thresholds are deliberately conservative and live in one header.
-- Height hold needs trustworthy speed evidence (CAN bridge); without it the controller stays in CAUTION
-  (only min-ride air-up), so ACC-only builds without a bridge do not get automatic leveling.
+- Height hold works without a bridge **fill-only** (CAUTION: fill below target, never auto vent); speed
+  evidence from the CAN bridge is required for automatic venting, twist adoption, driving hold, and
+  `riseOnStart`.
+- The valve response guard covers the coarse phase; fine-pulse bursts are independently bounded by
+  `FINE_PULSE_MAX_TRIES` / burst sizing, and cannot move a large amount of air.
 - Twist is measured only at arrival/wake or after a stop; a diagonal change while already parked is
   treated as load/leak/high, not re-adopted as new terrain.
 - Pressure is used qualitatively only (rise vs not rising), no calibrated force model.

@@ -184,6 +184,7 @@ void Compressor::loop()
     // Automatic compressor operation requires the vehicle to be on AND in use: the phone app
     // connected, gear not P / speed > 0 (CAN bridge), or the accessory wire. A parked, awake car
     // with nobody in it must not run the compressor (battery drain).
+#if ENABLE_CAN_BRIDGE
     if (!isVehicleOn() || !isVehicleInUse())
     {
         if (!isVehicleOn())
@@ -191,6 +192,14 @@ void Compressor::loop()
         this->s_trigger.close();
         return;
     }
+#else
+    if (!isVehicleOn())
+    {
+        this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
+        this->s_trigger.close();
+        return;
+    }
+#endif
 
     // first loop with accessory power (which on a fresh boot is right after power up), start the crank offset window
     if (this->accessoryOnTime == 0)

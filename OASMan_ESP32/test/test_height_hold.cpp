@@ -454,7 +454,7 @@ static void test_active_and_cooldown(void)
 
 static void test_can_caution(void)
 {
-    printf("CAN bridge lost: caution (no auto vent, min-ride lift only)\n");
+    printf("CAN bridge lost: caution (fill-only, never auto vent)\n");
     Sim s;
     s.run(22);
     s.in.speedMs = 20.0f;
@@ -469,7 +469,7 @@ static void test_can_caution(void)
         sawWant |= Sim::anyWant(s.last);
     }
     check(s.last.state == HH_CAUTION, "state CAUTION when CAN data is lost");
-    check(!sawWant, "no automatic correction (no vent) while in caution");
+    check(!sawWant, "no automatic vent/correction while high in caution");
     s.in.height[2] = 18.0f; // below min ride 20
     bool lifted = false;
     int goal = -1;
@@ -500,21 +500,29 @@ static void test_can_caution(void)
     }
     check(resumed && s.last.state == HH_DRIVING, "driving hold resumes after CAN returns");
 
-    // Caution on a twisted pattern: no twist adoption and no corrections
+    // Caution on a twisted pattern: no twist adoption, no vent on the high corners, low corners
+    // may still be filled air-up-only (height hold works bridgeless as long as it never vents).
     Sim t;
     t.in.canCaution = true;
     t.in.height[0] = 45.0f;
     t.in.height[3] = 45.0f;
     t.in.height[1] = 55.0f;
     t.in.height[2] = 55.0f;
-    bool sawParkedWant = false;
+    bool sawLowFill = false, sawHighWant = false, lowOnlyAirUp = true;
     for (int i = 0; i < 25; i++)
     {
         t.tick();
-        sawParkedWant |= Sim::anyWant(t.last);
+        if (t.last.want[0] || t.last.want[3])
+        {
+            sawLowFill = true;
+            if (!t.last.onlyAirUp[0] || !t.last.onlyAirUp[3])
+                lowOnlyAirUp = false;
+        }
+        if (t.last.want[1] || t.last.want[2])
+            sawHighWant = true;
     }
-    check(t.last.state == HH_CAUTION && !t.logic.twistValid() && !sawParkedWant,
-          "caution does not adopt twist or correct on untrusted data");
+    check(t.last.state == HH_CAUTION && !t.logic.twistValid() && sawLowFill && lowOnlyAirUp && !sawHighWant,
+          "caution: no twist adoption; low corners air-up only, high corners never vented");
 }
 
 static void test_min_ride_safe_goals(void)
@@ -573,7 +581,7 @@ static void test_min_ride_safe_goals(void)
 
 static void test_no_speed_is_caution(void)
 {
-    printf("missing speed evidence = caution (never parked vent)\n");
+    printf("missing speed evidence = caution (fill only, never auto vent)\n");
     Sim s;
     s.in.speedValid = false; // bridge absent / no speed yet
     s.in.canCaution = false;
@@ -595,10 +603,41 @@ static void test_no_speed_is_caution(void)
         if (s.last.want[0])
         {
             lifted = true;
-            check(s.last.onlyAirUp[0] && s.last.goal[0] >= 21, "no speed: min-ride lift only, air-up only");
+            check(s.last.onlyAirUp[0] && s.last.goal[0] >= 21, "no speed: min-ride lift, air-up only");
         }
     }
     check(lifted, "no speed: min-ride lift requested");
+
+    // Bridgeless (no speed evidence, no bridge seen): below-target leveling still fills air-up-only.
+    Sim b;
+    b.in.speedValid = false;
+    b.in.canCaution = false;
+    b.in.height[1] = 42.0f; // 8 % below preset 50
+    bool filled = false;
+    for (int i = 0; i < 10 && !filled; i++)
+    {
+        b.tick();
+        if (b.last.want[1])
+        {
+            filled = true;
+            check(b.last.state == HH_CAUTION && b.last.onlyAirUp[1] && b.last.goal[1] == 50,
+                  "bridgeless low corner: air-up-only hold fill to preset");
+        }
+    }
+    check(filled, "bridgeless low corner fill requested");
+    // ...while a high corner in the same mode is never vented.
+    Sim h;
+    h.in.speedValid = false;
+    h.in.canCaution = false;
+    h.in.height[2] = 62.0f;
+    bool vented = false;
+    for (int i = 0; i < 25; i++)
+    {
+        h.tick();
+        if (h.last.want[2] && !h.last.onlyAirUp[2])
+            vented = true;
+    }
+    check(h.last.state == HH_CAUTION && !vented, "bridgeless high corner: never auto vented");
 }
 
 static void test_twist_edge_cases(void)

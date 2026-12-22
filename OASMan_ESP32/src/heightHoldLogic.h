@@ -12,6 +12,8 @@
 //     is only noted -- no valve/compressor activity; when the vehicle is ON it is corrected at once
 //   * hard min-ride floor while in use: a corner below its calibrated min ride is filled to target
 //     without waiting for filters/cooldowns
+//   * missing speed/CAN evidence (bridge-less or bridge lost): FILL ONLY leveling (never auto vent),
+//     no twist adoption; min-ride floor still applies
 //   * vehicle OFF (not in use): never requests any valve action
 //
 // Corner order matches the manifold's WHEEL_* indices:
@@ -27,7 +29,7 @@ enum HhState : uint8_t
     HH_OFF = 0,
     HH_PARKED = 1,
     HH_DRIVING = 2,
-    HH_CAUTION = 3, // CAN bridge data was present and is now lost/stale: no auto vent, min-ride lift only
+    HH_CAUTION = 3, // no speed/CAN evidence: fill-only leveling (never auto vent), min-ride lift
 };
 
 enum HhReason : uint8_t
@@ -44,6 +46,7 @@ enum HhReason : uint8_t
 // Tunables (height sensor units are 0..100 % via getHeightSensorMax()).
 static constexpr float HH_DEADBAND_PARKED = 2.5f;    // % height error ignored while parked
 static constexpr float HH_DEADBAND_DRIVE = 4.0f;     // % filtered height error ignored while driving
+static constexpr float HH_DEADBAND_CAUTION = 4.0f;   // % height error ignored without speed/CAN evidence (fill only)
 static constexpr float HH_DEADBAND_PRESET = 2.0f;    // % deadband right after a user preset change
 static constexpr float HH_TWIST_MIN_ABS = 2.0f;      // % minimum |twist| to accept a spot twist
 static constexpr float HH_TWIST_RESID_MAX = 1.5f;    // % max residual (after plane+twist) to accept a twist
@@ -131,7 +134,6 @@ private:
     uint32_t driveSince_ = 0;
     uint32_t stopSince_ = 0;
     bool wasInUse_ = false;
-    bool justWoke_ = false;
 
     // filtered heights
     float hf_[HH_CORNERS] = {0, 0, 0, 0};

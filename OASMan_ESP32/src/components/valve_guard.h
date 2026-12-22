@@ -1,0 +1,67 @@
+#pragma once
+
+// Height-sensor valve response guard (pure, host-testable).
+//
+// While a height-mode valve is held open, the sensor must move in the commanded direction by at
+// least MIN_DELTA within TIMEOUT. If it does not (no change, or movement the wrong way), the wheel
+// routine treats the height reading as untrustworthy: it closes the valve, latches a sensor fault
+// (which blocks automatic height goals until the reading changes plausibly again), and for a vent
+// opens the opposite (air-up) valve for roughly the same duration to undo the bad movement.
+//
+// Tunables live in ESP32_SHARED_LIBS/src/user_defines.h; the defaults below let the guard be
+// compiled and tested standalone.
+
+#include <stdint.h>
+
+#ifndef HEIGHT_VALVE_GUARD_MS
+#define HEIGHT_VALVE_GUARD_MS 500u
+#endif
+#ifndef HEIGHT_VALVE_GUARD_MIN_DELTA
+#define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
+#endif
+
+struct HeightValveGuard
+{
+    bool armed = false;
+    uint32_t startMs = 0;
+    float startValue = 0.0f;
+    int8_t direction = 0; // +1 = expected to rise (FLOW_UP), -1 = expected to fall (FLOW_DOWN)
+
+    void reset()
+    {
+        armed = false;
+        startMs = 0;
+        startValue = 0.0f;
+        direction = 0;
+    }
+
+    void arm(uint32_t nowMs, float value, int dir)
+    {
+        armed = true;
+        startMs = nowMs;
+        startValue = value;
+        direction = (dir >= 0) ? 1 : -1;
+    }
+
+    uint32_t elapsedMs(uint32_t nowMs) const
+    {
+        return (uint32_t)(nowMs - startMs);
+    }
+
+    float progress(float value) const
+    {
+        return (value - startValue) * (float)direction;
+    }
+
+    // True once the response window has elapsed without enough progress in the expected direction.
+    bool check(uint32_t nowMs, float value) const
+    {
+        if (!armed)
+            return false;
+        if (HEIGHT_VALVE_GUARD_MS == 0u)
+            return false;
+        if (elapsedMs(nowMs) < (uint32_t)HEIGHT_VALVE_GUARD_MS)
+            return false;
+        return progress(value) < (float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+    }
+};

@@ -65,6 +65,14 @@ private:
 
     bool onlyAirUp = false;
     std::function<void()> onPressureGoalComplete;
+    // Height-mode valve response guard state (see components/valve_guard.h). A latched fault blocks
+    // automatic height goals until the height reading changes plausibly (>= clear delta) or height
+    // mode is turned off; explicit User goals are still accepted.
+    bool heightSensorFault = false;
+    float heightSensorFaultValue = 0.0f;
+    bool heightSensorFaultActive() const { return heightSensorFault; }
+    void setHeightSensorFault(float reading);
+    void updateHeightSensorFault();
     // Goal arbitration: an automatic (height-hold) goal never overwrites a running goal; an explicit
     // user goal queues behind it and cancels the active routine. Auto goals can be cancelled on
     // OFF / CAN caution.
@@ -117,8 +125,10 @@ public:
     // Explicit User preset goal carrying parked ground-twist offsets (revalidated when driving starts).
     bool initPressureGoalTwisted(int newPressure);
     // Cancel automatic goals (User goals untouched). keepProtective=true keeps running/pending
-    // Protective fills (CAUTION); false cancels them too (OFF). Pending automatic goals discarded.
-    void cancelAutoGoalIfActive(bool keepProtective = false);
+    // Protective fills (CAUTION); keepAirUpOnly=true additionally keeps automatic fills that can
+    // only add air (onlyAirUp, e.g. bridgeless CAUTION fill-only leveling). Pending automatic
+    // goals not kept are discarded.
+    void cancelAutoGoalIfActive(bool keepProtective = false, bool keepAirUpOnly = false);
     // Cancel height-hold-owned goals (HeightHold + Protective) active/pending, e.g. control disabled.
     void cancelHeightHoldGoals();
     // Cancel an in-flight legacy automatic goal when its feature is disabled.

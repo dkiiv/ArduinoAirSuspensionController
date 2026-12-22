@@ -20,8 +20,9 @@ bool heightHoldEnabled();
 bool heightHoldAdjustPresetGoals(int goals[4]);
 
 // Cancel every automatic goal routine (User goals untouched). keepProtective=true keeps a
-// running min-ride air-up fill during CAUTION; false cancels everything automatic (OFF).
-void heightHoldCancelAutoGoals(bool keepProtective = false);
+// running/pending min-ride air-up fill during CAUTION; keepAirUpOnly=true also keeps automatic
+// fills that cannot vent (onlyAirUp). false/false cancels everything automatic (OFF).
+void heightHoldCancelAutoGoals(bool keepProtective = false, bool keepAirUpOnly = false);
 // Cancel height-hold-owned goals (HeightHold + Protective), e.g. when height hold becomes disabled.
 void heightHoldCancelHeightHoldGoals();
 // Cancel every active/pending goal including User goals (sensor-mode unit change from BLE task).

@@ -4,6 +4,14 @@ Adds vehicle CAN awareness to the manifold with **no CAN hardware on the manifol
 ESP32-DualCAN board (`DualCAN_ESP32/`) reads the car's two CAN buses, decodes labelled signals and sends
 them over the manifold's existing BLE GATT server. Read-only: the bridge never transmits on CAN.
 
+**Optional feature:** the manifold-side integration is compiled only when `ENABLE_CAN_BRIDGE` is `1` in
+`ESP32_SHARED_LIBS/src/user_defines.h` (upstream-default `0`; this Tesla branch ships `1`). With `0` the
+manifold behaves like upstream `main` (no bridge role, no height-hold controller, legacy
+maintain/sensorless, immediate rise-on-start). The DualCAN board firmware itself is always bridge firmware;
+build both sides with the switch flipped for the manifold integration. Height hold works **fill-only**
+without a bridge (CAUTION: never auto vent, min-ride + below-target air-up allowed); the bridge/speed
+evidence is required for automatic venting, twist adoption, driving hold and `riseOnStart`.
+
 ## Data path
 
 ```
@@ -44,10 +52,14 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   client is accepted; a second bridge-role or UI client self-asserting the role without the key is
   rejected. This keeps the bridge role separate from the UI passkey (a UI client cannot become the bridge
   just by setting the role byte).
-- All REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); short/truncated writes are rejected
-  instead of being zero-padded and parsed as a full packet. The bridge accepts only exact-104-byte auth
-  notifications while in `BB_WAIT_AUTH`, with timeouts on every GATT/auth state, MTU < 107 rejected, and
-  a 1 s write-callback watchdog that reconnects.
+- All binary REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); truncated/short writes are
+  rejected instead of being zero-padded and parsed as a full packet, **except** the two legacy string
+  commands the mobile app still sends as short raw writes (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, which
+  are zero-filled and length-checked) so the existing app keeps working. The bridge accepts only
+  exact-104-byte auth notifications while in `BB_WAIT_AUTH`, with timeouts on every GATT/auth state,
+  MTU < 107 rejected, and a 1 s write-callback watchdog that reconnects. Changing the BLE name via
+  `BROADCASTNAME` now rebuilds/re-applies the advertisement immediately (so the bridge's exact-name scan
+  sees it without a manifold reboot).
 - The bridge matches only advertisers that carry **both** the expected manifold name (exact `ble_name=`
   from the profile when set, otherwise the `OASMan` prefix) and the OASMan service UUID, so two vehicles
   in range do not cross-connect. Provision a unique `ble_name`/bridge key per vehicle where needed
@@ -77,13 +89,14 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   its data is now missing/stale/frozen, or CAN is awake while speed is invalid, or the car was last seen
   driving / not in P and then reports no CAN awake (total CAN loss is not confused with a parked sleep
   until a fresh awake parked report with valid speed ≤0.2 m/s AND valid gear=P is seen). The height-hold
-  controller then enters CAUTION (no auto vent, automatic goal cancelled, no twist adoption, min-ride
-  air-up only — see `docs/height-hold.md`), height hold also treats missing speed validity as caution,
-  pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on for a 60 s grace
-  after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
+  controller then enters CAUTION (no auto vent, automatic goal cancelled, no twist adoption, **fill-only
+  below-target air-up** + min-ride air-up — see `docs/height-hold.md`), height hold also treats missing
+  speed validity as caution (this includes a bridge-less car: height hold still fills air-up-only but
+  never auto vents), pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on
+  for a 60 s grace after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
   air-out-on-shutoff from a lost bridge). The motion latch also keeps `isVehicleInUse()` true until a
   fresh valid parked report (invalid gear does NOT clear it), so no-phone/no-ACC CAN loss stays in CAUTION
-  with protective min-ride lift rather than OFF.
+  with fill-only / protective min-ride lift rather than OFF.
 - **Provisioning is fail-closed:** the bridge only starts BLE when `profile.cfg` has a non-empty
   `ble_name` of 1..8 characters (the manifold advertisement carries at most 8; names > 8 are rejected by
   the manifold and truncated defensively in the advertisement, and the shared default `OASMan` is
@@ -98,8 +111,10 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   104-byte auth + matching bridge key + single bridge connection.
 - **Passkey:** both firmwares now default to `BLE_PASSKEY = 202778` in
   `ESP32_SHARED_LIBS/src/user_defines.h`, matching `origin/tesla`; the DualCAN default `CAN_BRIDGE_PASSKEY`
-  is 202778 too. If the manifold app/NVS passkey was changed, build the bridge with
-  `-DCAN_BRIDGE_PASSKEY=<value>`.
+  is 202778 too. **Documented for the future upstream PR:** the upstream mobile app default is still
+  `202777` and existing manifolds' NVS may hold `202777`; change the shared default back to `202777` before
+  an upstream PR (and rebuild DualCAN with the same). If the manifold app/NVS passkey was changed, build
+  the bridge with `-DCAN_BRIDGE_PASSKEY=<value>`.
 - **BLE transport security (residual risk):** the manifold GATT link is not bonded/encrypted; the UI
   passkey, bridge key and CANREPORT packets cross the existing unencrypted BLE connection. A nearby
   attacker able to observe/capture traffic could impersonate a peer or inject vehicle state. Use only in
@@ -115,22 +130,26 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   (SNA, DLC, range and signal freshness are checked). Treat CAN data as trusted-wire input for now; add
   per-message CRC/counter checks before relying on it against corrupted/replayed traffic.
 
-## Vehicle-on semantics
+## Vehicle-on semantics (only when `ENABLE_CAN_BRIDGE 1`)
 
 Before: with `BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = true`, `isVehicleOn()` was "an
 authenticated BLE client is connected" (phone = ignition).
 
-Now, in `accessoryWireLoop()` (`airSuspensionUtil.cpp`):
+Now, in `accessoryWireLoop()` (`airSuspensionUtil.cpp`), when `ENABLE_CAN_BRIDGE 1` and the build uses the
+BT/vehicle-on path (`BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = true`):
 
 - **Bridge connected** → vehicle-on = the bridge's `AWAKE` flag ("frames on either CAN bus within 3 s").
   The car is awake/sleeping on its own terms; the phone app is optional for the air system to be on, and the
   bridge being powered does not hold the manifold awake.
 - **No bridge** (bench, phone-only builds, or bridge link lost) → legacy behaviour: authenticated BLE client
   count > 0.
+- On ACC-wire builds (`BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = false`) vehicle-on still follows
+  the ACC wire as upstream; the bridge drives `isVehicleInUse()` (gear/speed) and height-hold instead.
+- With `ENABLE_CAN_BRIDGE 0` the whole bridge-aware branch is compiled out (upstream behavior).
 
 Everything that already keys off `isVehicleOn()` (wheel maintain routines, status `ACC_STATUS_ON`, etc.)
-follows the car without further changes. The decoded speed / gear / steering values are cached in
-`vehicleSignals` (thread-safe snapshot) for control logic on top of this branch.
+follows the car without further changes where that path is active. The decoded speed / gear / steering
+values are cached in `vehicleSignals` (thread-safe snapshot) for control logic on top of this branch.
 
 For **automatic air movement / compressor** the firmware uses the stricter `isVehicleInUse()`:
 phone app connected (`getBLEConnectedClientCount() > 0`) **OR** gear != P (bridge) **OR** speed > 0.2 m/s
@@ -157,13 +176,16 @@ log on the bridge side and the on-car validation checklist.
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 74/74 checks over 20 scenarios for the height-hold controller; see
-  `docs/height-hold.md`.
+- `OASMan_ESP32/test/run_tests.sh`: 77/77 height-hold checks over 22 scenarios + 13/13 valve-response
+  guard checks; see `docs/height-hold.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~679 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
   strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the
   car or a second ACKing ECU on the bench.
-- `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build on this branch.
+- `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build on this branch (with
+  `ENABLE_CAN_BRIDGE 1`; flip the switch to `0` for the upstream code path). Note this branch also
+  carries `origin/tesla`'s valve/pressure-sensor pin reorder and `BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON true`
+  in `user_defines.h` plus `default_envs = manifold_v4_release` in `platformio.ini`.
 
 ## Open items
 

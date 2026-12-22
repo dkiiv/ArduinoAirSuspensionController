@@ -51,10 +51,18 @@ void RfReceiver::loop()
     #else
     // if vehicle is driving disable rf receiver; also no RF-originated actuation while OFF (RF is not
     // part of the vehicle-in-use definition: phone app, gear != P, speed > 0, or ACC wire).
+#if ENABLE_CAN_BRIDGE
     if (!isVehicleParked() || !isVehicleInUse())
     {
         return;
     }
+#else
+    // if vehicle is driving disable rf receiver
+    if (!isVehicleParked())
+    {
+        return;
+    }
+#endif
     #endif
 
     // do rf code

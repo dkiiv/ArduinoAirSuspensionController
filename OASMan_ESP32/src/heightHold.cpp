@@ -58,7 +58,11 @@ static const char *hhReasonName(uint8_t r)
 
 bool heightHoldEnabled()
 {
+#if ENABLE_CAN_BRIDGE
     return getheightSensorMode() && getmaintainPressure() && !getsafetyMode();
+#else
+    return false; // CAN bridge/height-hold feature is optional and compiled out
+#endif
 }
 
 void heightHoldSetup()
@@ -72,13 +76,13 @@ void heightHoldSetup()
     s_lastState = 0xFF;
 }
 
-void heightHoldCancelAutoGoals(bool keepProtective)
+void heightHoldCancelAutoGoals(bool keepProtective, bool keepAirUpOnly)
 {
     for (int i = 0; i < HH_CORNERS; i++)
     {
         Wheel *w = getWheel(i);
         if (w)
-            w->cancelAutoGoalIfActive(keepProtective);
+            w->cancelAutoGoalIfActive(keepProtective, keepAirUpOnly);
     }
 }
 
@@ -199,7 +203,7 @@ void heightHoldLoop()
     if (!in.inUse)
         heightHoldCancelAutoGoals(false);
     else if (in.enabled && out.state == HH_CAUTION)
-        heightHoldCancelAutoGoals(true);
+        heightHoldCancelAutoGoals(true, true); // keep protective + air-up-only (no vent) fills
     else if (!in.enabled && vehicleSignalsCanCaution())
         heightHoldCancelAutoGoals(false);
 
@@ -218,7 +222,7 @@ void heightHoldLoop()
     if (out.state != s_lastState)
     {
         const char *st = out.state == HH_DRIVING ? "DRIVING"
-                         : out.state == HH_CAUTION ? "CAUTION (no speed/CAN evidence: no auto vent, min-ride lift only)"
+                         : out.state == HH_CAUTION ? "CAUTION (no speed/CAN evidence: fill-only, no auto vent)"
                          : out.state == HH_PARKED  ? "PARKED"
                                                    : "OFF";
         Serial.printf("HEIGHTHOLD: %s (vehicle %s, twist=%.1f%s)\n", st, in.inUse ? "ON" : "OFF",

@@ -192,7 +192,8 @@ void setup_tasks()
         1000,
         NULL);
 
-    // Height-hold controller task (height-sensor mode automatic leveling)
+    // Height-hold controller task (height-sensor mode automatic leveling). Optional CAN-bridge feature.
+#if ENABLE_CAN_BRIDGE
     xTaskCreate(
         task_heightHold,
         "Height Hold",
@@ -200,6 +201,7 @@ void setup_tasks()
         NULL,
         1000,
         NULL);
+#endif
 
     //  Train AI Task
     xTaskCreate(

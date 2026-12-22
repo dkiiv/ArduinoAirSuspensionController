@@ -5,6 +5,8 @@
 #include "heightHold.h"
 #pragma region variables
 
+static void loadProfileAirOut(); // internal air-out command (defined near loadProfileAirUp)
+
 InputType *pressureInputs[5];
 Manifold *manifold;
 Compressor *compressor;
@@ -158,7 +160,7 @@ void ebrakeWireLoop()
                     // check air out on shutoff enabled
                     if (getairOutOnShutoff())
                     {
-                        loadProfileAirUp(0); // packet 0 should be the lowest setting!
+                        loadProfileAirOut(); // packet 0 should be the lowest setting!
                     }
                 }
             }
@@ -304,26 +306,36 @@ byte getActiveProfileIndex()
     return activeProfileCommanded.load() ? activeProfileIndex.load() : getbaseProfile();
 }
 
-static void loadProfileAirUpInternal(int profileIndex, bool autoSource)
+static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
 {
     if (profileIndex >= MAX_PROFILE_COUNT)
     {
         return;
     }
-    activeProfileIndex.store((uint8_t)profileIndex);
-    activeProfileCommanded.store(true);
+    // Air-out (shutdown / e-brake double-lock) loads the lowest profile as a one-off command; it
+    // must NOT become the active height-hold ride preset (profile 0 is the air-out preset). Only an
+    // explicit preset selection updates the active profile.
+    if (!airOut)
+    {
+        activeProfileIndex.store((uint8_t)profileIndex);
+        activeProfileCommanded.store(true);
+    }
     // load profile then air up
     ProfileRaw p = readProfile(profileIndex);
     int goals[4] = {p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER],
                     p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]};
     // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
     // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
+    // Air-out goals are absolute zeros/levels, never twist-adjusted.
     bool twistAdjusted = false;
     if (getheightSensorMode() && heightHoldEnabled())
     {
-        if (!autoSource)
-            heightHoldCancelAutoGoals(); // explicit user preset preempts any automatic hold goal
-        twistAdjusted = heightHoldAdjustPresetGoals(goals);
+        if (airOut || !autoSource)
+            heightHoldCancelAutoGoals(false); // user preset / air-out preempts automatic work
+        else
+            heightHoldCancelAutoGoals(true); // rise-on-start supersedes hold goals, keeps protective fills
+        if (!airOut)
+            twistAdjusted = heightHoldAdjustPresetGoals(goals);
     }
     initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
     initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
@@ -333,12 +345,19 @@ static void loadProfileAirUpInternal(int profileIndex, bool autoSource)
 
 void loadProfileAirUp(int profileIndex)
 {
-    loadProfileAirUpInternal(profileIndex, false);
+    loadProfileAirUpInternal(profileIndex, false, false);
 }
 
 void loadProfileAirUpAuto(int profileIndex)
 {
-    loadProfileAirUpInternal(profileIndex, true);
+    loadProfileAirUpInternal(profileIndex, true, false);
+}
+
+// Internal air-out command (airOutWithSafetyCheck / e-brake double-lock): use profile 0's goals but
+// do not record it as the active ride profile and do not apply parked twist offsets.
+static void loadProfileAirOut()
+{
+    loadProfileAirUpInternal(0, false, true);
 }
 
 void airOutWithSafetyCheck()
@@ -350,7 +369,7 @@ void airOutWithSafetyCheck()
     {
         if (getairOutOnShutoff())
         {
-            loadProfileAirUp(0); // packet 0 should be the lowest setting!
+            loadProfileAirOut(); // packet 0 should be the lowest setting!
         }
     }
 #endif
@@ -368,7 +387,11 @@ bool vehicleOnInitialized = false;
 unsigned long lastTimeLive = 0;
 bool isVehicleOn()
 {
+#if ENABLE_CAN_BRIDGE
     return vehicleOn && vehicleOnInitialized;
+#else
+    return vehicleOn;
+#endif
 }
 
 // Vehicle ON for automatic air-up / hold / compressor decisions (stricter than isVehicleOn()):
@@ -440,6 +463,7 @@ void accessoryWireLoop()
 {
     bool previousVehicleOn = vehicleOn;
 #if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
+#if ENABLE_CAN_BRIDGE
     // Bridge connected: the car's own CAN state (awake / sleep) is the vehicle-on signal. No bridge
     // (bench / phone-only builds): legacy behaviour, an authenticated BLE phone/UI client = vehicle on.
     {
@@ -452,6 +476,9 @@ void accessoryWireLoop()
             vehicleOnSource = getBLEConnectedClientCount() > 0;
         sampleReading(vehicleOn, vehicleOnSource, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
     }
+#else
+    sampleReading(vehicleOn, getBLEConnectedClientCount() > 0, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
+#endif
 #else
     sampleReading(vehicleOn, accessoryWire->digitalRead() == HIGH, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
     #endif
@@ -528,10 +555,12 @@ void requestRiseOnStart()
 
 void riseOnStartLoop()
 {
+#if ENABLE_CAN_BRIDGE
     if (!s_riseOnStartPending)
         return;
     // Deferred automatic preset: requires stable vehicle-in-use, no CAN caution, AND fresh valid
     // speed evidence from the bridge (never load a bidirectional preset on untrusted/missing data).
+    // Without a bridge this stays pending (riseOnStart requires the CAN bridge).
     VehicleSignals v = {};
     const bool healthySpeed = vehicleSignalsGet(v) && v.speedValid && !vehicleSignalsCanCaution();
     if (getsafetyMode() || !isVehicleInUse() || !healthySpeed)
@@ -546,6 +575,7 @@ void riseOnStartLoop()
         s_riseOnStartPending = false;
         loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER);
     }
+#endif
 }
 #pragma endregion
 
