@@ -64,6 +64,21 @@ int main(void)
     check(!g.check(0xFFFFFF00u + HEIGHT_VALVE_GUARD_MS - 1, 50.0f), "wrap: no fault before window");
     check(g.check(0xFFFFFF00u + HEIGHT_VALVE_GUARD_MS, 50.0f), "wrap: fault after window");
 
+    // Fine phase: accumulated valve-open time across short bursts in the same direction.
+    g.arm(10000, 50.0f, -1);
+    g.noteOpenMs(200);
+    check(!g.checkOpenTime(50.0f), "fine: accumulated open time below guard window -> no fault");
+    g.noteOpenMs(300);
+    check(g.checkOpenTime(50.0f), "fine: no progress after accumulated guard window -> fault");
+    g.arm(11000, 50.0f, -1);
+    g.noteOpenMs(600);
+    check(!g.checkOpenTime(49.5f), "fine: vent moved down >= min delta -> healthy");
+    g.arm(12000, 50.0f, +1);
+    g.noteOpenMs(600);
+    check(g.checkOpenTime(49.5f), "fine: fill moved the wrong way -> fault");
+    g.reset();
+    check(g.accumulatedOpenMs == 0 && !g.armed, "reset clears accumulated open time");
+
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

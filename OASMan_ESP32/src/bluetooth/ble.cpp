@@ -340,11 +340,18 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                     const uint32_t configuredBridgeKey = (uint32_t)CAN_BRIDGE_AUTH_KEY;
                     const bool bridgeKeyProvisioned =
                         CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING || configuredBridgeKey != (uint32_t)CAN_BRIDGE_DEFAULT_KEY;
+                    bool anotherBridgeConnected = false;
+                    for (hci_con_handle_t h : canBridgeClients)
+                    {
+                        if (h != con_handle)
+                            anotherBridgeConnected = true;
+                    }
                     if (wantsBridge &&
-                        (bridgeKey != configuredBridgeKey || !bridgeKeyProvisioned || !canBridgeClients.empty()))
+                        (bridgeKey != configuredBridgeKey || !bridgeKeyProvisioned || anotherBridgeConnected))
                     {
                         // Bridge role requires the dedicated bridge key (separate from the UI passkey),
-                        // a non-default per-vehicle key (unless deliberate setup mode), and is single-client.
+                        // a non-default per-vehicle key (unless deliberate setup mode), and is single-client
+                        // (the already-connected bridge handle may re-authenticate itself).
                         ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                         Serial.println("CAN bridge auth rejected: key mismatch/default or bridge already connected");
                     }

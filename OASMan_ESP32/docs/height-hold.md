@@ -6,8 +6,11 @@ per-wheel `Wheel::maintainPressure()` behaviour for height-sensor cars.
 
 **Feature flag:** everything in this document (height hold, CAN-bridge-aware gating, deferred
 `riseOnStart`) is compiled only when `ENABLE_CAN_BRIDGE` is `1` in `ESP32_SHARED_LIBS/src/user_defines.h`.
-`0` is the upstream-compatible default (legacy `Wheel::maintainPressure()` / sensorless / immediate
-`riseOnStart`, no bridge role). This Tesla branch ships with `ENABLE_CAN_BRIDGE 1`.
+`0` is the upstream-PR default and compiles out the bridge role, bridge-aware vehicle-on/in-use gating,
+height-hold controller and deferred `riseOnStart`, restoring legacy `Wheel::maintainPressure()` /
+sensorless / immediate `riseOnStart` paths (shared fixes in the branch — REST write-length validation,
+BLE advertisement refresh, Wheel goal arbitration/cancellation infrastructure — remain active). This Tesla
+branch ships with `ENABLE_CAN_BRIDGE 1`.
 
 **Enabled when:** `ENABLE_CAN_BRIDGE` is `1` **and** `heightSensorMode` is on **and** `maintainPressure` is
 on **and** `safetyMode` is off. With `maintainPressure` off nothing changes (manual presets only).
@@ -91,7 +94,10 @@ Caution is entered when `inUse` and either `vehicleSignalsCanCaution()` is true 
 ACC-only build without a bridge). Missing speed is never treated as "parked" (never vent). If the bridge
 last reported driving / not in P and then the link drops or CAN goes all-zero, the motion latch keeps the
 vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with fill-only/min-ride protection
-instead of selecting OFF; only a fresh awake parked report (speed ≤0.2 m/s, gear P) clears the latch.
+instead of selecting OFF. The latch clears on a fresh awake parked report (speed ≤0.2 m/s, gear P), or
+after `CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS` (30 s) of fresh reports with `awake=0` (the car has shut down /
+gone to sleep — height hold then drops to OFF with no valve activity). A bridge disconnect does not clear
+the latch (link loss stays conservative).
 
 CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
 CANREPORT with an advancing seq, manifold rejects reports older than 1 s or with a frozen seq, and only
@@ -139,7 +145,9 @@ is paused while caution is active.
   **User** goals are still executed. The fault clears automatically when height mode is turned off or the
   raw height reading changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %) while the wheel is idle. Serial:
   `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)`.
-  This is a coarse-phase guard; the fine-pulse phase is bounded by `FINE_PULSE_MAX_TRIES` / burst size.
+  This guard covers both the coarse drive loop and the fine-pulse phase (fine bursts accumulate actual
+  valve-open time per direction until the 500 ms response window is reached; direction changes re-arm
+  the baseline).
 - **Preset change while parked on a twist:** `loadProfileAirUp()` calls
   `heightHoldAdjustPresetGoals()` so the explicit goals go to `preset ± twist` (preserves the twist).
 - **Settling/cooldown:** waits for all wheels idle + 1.2 s grace; 2.5 s cooldown between automatic
@@ -251,15 +259,18 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 ## Bench verification
 
 - `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **77/77** height-hold checks over 22
-  scenarios (previous 20 plus bridgeless fill-only / never-vent checks) and **13/13** valve-guard checks:
+  scenarios (previous 20 plus bridgeless fill-only / never-vent checks), **18/18** valve-guard checks and
+  **21/21** `vehicleSignals` checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);
   no-speed-is-caution (fill-only bridgeless, never vent); twist edge cases (single-corner drop rejected,
   below-min re-adopts twist); OFF load-then-leak; disable/re-enable cleanup; min-ride during activity
-  (normal + caution); disabled; valve guard timing/direction/undo-fault rules/32-bit wrap.
+  (normal + caution); disabled; valve guard timing/direction/fine accumulated-open-time/undo-fault
+  rules/32-bit wrap; 21/21 vehicleSignals checks (motion-latch set/clear, 30 s asleep clear, disconnect
+  keeps latch, frozen seq, caution rules) via a small host Arduino stub.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
-  `ENABLE_CAN_BRIDGE 1`; builds with `ENABLE_CAN_BRIDGE 0` restore the upstream code path).
+  `ENABLE_CAN_BRIDGE 1`; `0` compiles out the bridge/height-hold paths and uses the legacy control paths).
 
 ## Open / limits
 
@@ -267,8 +278,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 - Height hold works without a bridge **fill-only** (CAUTION: fill below target, never auto vent); speed
   evidence from the CAN bridge is required for automatic venting, twist adoption, driving hold, and
   `riseOnStart`.
-- The valve response guard covers the coarse phase; fine-pulse bursts are independently bounded by
-  `FINE_PULSE_MAX_TRIES` / burst sizing, and cannot move a large amount of air.
+- No known coarse-phase guard gap; fine-pulse bursts use the same guard over accumulated open time and
+  are additionally bounded by `FINE_PULSE_MAX_TRIES` / burst sizing.
 - Twist is measured only at arrival/wake or after a stop; a diagonal change while already parked is
   treated as load/leak/high, not re-adopted as new terrain.
 - Pressure is used qualitatively only (rise vs not rising), no calibrated force model.

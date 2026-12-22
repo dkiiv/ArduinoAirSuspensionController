@@ -14,3 +14,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_valve_guard.cpp \
     -lm -o "$OUT2"
 "$OUT2"
+
+OUT3="${TMPDIR:-/tmp}/oasman_vehicle_signals_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I stubs -I ../src -I ../../ESP32_SHARED_LIBS/src \
+    ../src/vehicleSignals.cpp test_vehicle_signals.cpp \
+    -lm -o "$OUT3"
+"$OUT3"

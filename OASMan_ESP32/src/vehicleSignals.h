@@ -8,6 +8,7 @@
 #include "CanBridgeProtocol.h"
 
 #define CAN_BRIDGE_REPORT_STALE_MS 1000u // bridge sends every 100 ms; older than this = no data
+#define CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS 30000u // sustained fresh reports with CAN asleep clear the motion latch
 
 struct VehicleSignals
 {
@@ -47,5 +48,7 @@ bool vehicleSignalsCanCaution();
 // from treating a brief link drop as "vehicle off").
 bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs);
 // true = the car was last seen moving / not in P and has not since reported a healthy parked state
-// (speed ~0, gear P while awake). Cleared only by a fresh valid parked report.
+// (speed ~0, gear P while awake). Cleared by a fresh valid parked report, or after sustained fresh
+// reports with AWAKE=0 (CAN asleep) for CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS (car shut down/slept); a
+// bridge disconnect / stale link does not clear it.
 bool vehicleSignalsMotionUnresolved();

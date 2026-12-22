@@ -6,9 +6,11 @@ them over the manifold's existing BLE GATT server. Read-only: the bridge never t
 
 **Optional feature:** the manifold-side integration is compiled only when `ENABLE_CAN_BRIDGE` is `1` in
 `ESP32_SHARED_LIBS/src/user_defines.h` (upstream-default `0`; this Tesla branch ships `1`). With `0` the
-manifold behaves like upstream `main` (no bridge role, no height-hold controller, legacy
-maintain/sensorless, immediate rise-on-start). The DualCAN board firmware itself is always bridge firmware;
-build both sides with the switch flipped for the manifold integration. Height hold works **fill-only**
+bridge role/auth, bridge-aware vehicle-on/in-use gating, height-hold controller and deferred rise-on-start
+are compiled out and legacy maintain/sensorless/compressor/RF paths are used; shared safety/correctness
+fixes in this branch (REST write-length validation, BLE advertisement refresh/truncation, Wheel goal
+arbitration/cancellation infrastructure) remain active. The DualCAN board firmware itself is always bridge
+firmware; build the manifold with the switch flipped for the integration. Height hold works **fill-only**
 without a bridge (CAUTION: never auto vent, min-ride + below-target air-up allowed); the bridge/speed
 evidence is required for automatic venting, twist adoption, driving hold and `riseOnStart`.
 
@@ -94,9 +96,10 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   speed validity as caution (this includes a bridge-less car: height hold still fills air-up-only but
   never auto vents), pressure-mode sensorless leveling pauses, and `accessoryWireLoop()` keeps vehicle-on
   for a 60 s grace after the last bridge data instead of treating the link drop as vehicle-off (no shutdown /
-  air-out-on-shutoff from a lost bridge). The motion latch also keeps `isVehicleInUse()` true until a
-  fresh valid parked report (invalid gear does NOT clear it), so no-phone/no-ACC CAN loss stays in CAUTION
-  with fill-only / protective min-ride lift rather than OFF.
+  air-out-on-shutoff from a lost bridge).  The motion latch also keeps `isVehicleInUse()` true until a fresh valid parked report, a sustained
+  30 s of fresh reports with `awake=0` (car asleep/shut down clears the latch -> OFF, no valve activity),
+  or the bridge link drops (disconnect keeps the latch); invalid gear does NOT clear it, so
+  no-phone/no-ACC CAN loss stays in CAUTION with fill-only / protective min-ride lift rather than OFF.
 - **Provisioning is fail-closed:** the bridge only starts BLE when `profile.cfg` has a non-empty
   `ble_name` of 1..8 characters (the manifold advertisement carries at most 8; names > 8 are rejected by
   the manifold and truncated defensively in the advertisement, and the shared default `OASMan` is
@@ -140,7 +143,9 @@ BT/vehicle-on path (`BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = true
 
 - **Bridge connected** → vehicle-on = the bridge's `AWAKE` flag ("frames on either CAN bus within 3 s").
   The car is awake/sleeping on its own terms; the phone app is optional for the air system to be on, and the
-  bridge being powered does not hold the manifold awake.
+  bridge being powered does not hold the manifold awake. (Exception: while the connected bridge is in
+  CAUTION/stale/frozen data, vehicle-on is held true as a side-of-caution keep-alive, not because power
+  alone holds it awake.)
 - **No bridge** (bench, phone-only builds, or bridge link lost) → legacy behaviour: authenticated BLE client
   count > 0.
 - On ACC-wire builds (`BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = false`) vehicle-on still follows
@@ -176,14 +181,15 @@ log on the bridge side and the on-car validation checklist.
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 77/77 height-hold checks over 22 scenarios + 13/13 valve-response
-  guard checks; see `docs/height-hold.md`.
+- `OASMan_ESP32/test/run_tests.sh`: 77/77 height-hold checks over 22 scenarios + 18/18 valve-response
+  guard checks + 21/21 vehicleSignals freshness/motion-latch/sleep-clear/caution checks; see
+  `docs/height-hold.md` and `docs/can-bridge.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~679 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
   strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the
   car or a second ACKing ECU on the bench.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build on this branch (with
-  `ENABLE_CAN_BRIDGE 1`; flip the switch to `0` for the upstream code path). Note this branch also
+  `ENABLE_CAN_BRIDGE 1`; `0` compiles out the bridge/height-hold paths and uses legacy control). Note this branch also
   carries `origin/tesla`'s valve/pressure-sensor pin reorder and `BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON true`
   in `user_defines.h` plus `default_envs = manifold_v4_release` in `platformio.ini`.
 

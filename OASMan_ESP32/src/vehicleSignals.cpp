@@ -16,8 +16,10 @@ static uint32_t s_connectedAtMs = 0; // when the bridge last authenticated
 static bool s_haveSeq = false;
 static uint32_t s_lastSeq = 0;
 static uint32_t s_lastSeqChangeMs = 0;
-// Latched when the car was last seen moving / not in P; cleared only by a healthy parked report.
+// Latched when the car was last seen moving / not in P; cleared by a healthy parked report OR
+// after sustained fresh reports with CAN asleep (awake=0), which means the car has shut down/slept.
 static bool s_motionLatched = false;
+static uint32_t s_lastAwakeMs = 0; // last fresh report with AWAKE set (for the sleep-clear timeout)
 
 void vehicleSignalsSetBridgeConnected(bool connected)
 {
@@ -66,10 +68,20 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
         const float speedMs = r.speed_ms10 / 100.0f;
         if (awake)
         {
+            s_lastAwakeMs = nowMs;
             if ((speedValid && speedMs > 0.5f) || (gearValid && r.gear != CAN_GEAR_P))
                 s_motionLatched = true;
             else if (speedValid && speedMs <= 0.2f && gearValid && r.gear == CAN_GEAR_P)
-                s_motionLatched = false; // only valid speed + valid gear=P clears the motion latch
+                s_motionLatched = false; // valid speed + valid gear=P clears the motion latch
+        }
+        else if (s_motionLatched &&
+                 (uint32_t)(nowMs - s_lastAwakeMs) >= CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS)
+        {
+            // Sustained fresh reports with no CAN traffic (awake=0) = the car has gone to sleep/off.
+            // Clearing lets isVehicleInUse() drop to false -> height hold OFF (no valve activity);
+            // a bridge disconnect/link loss does not take this path, so the motion latch still holds
+            // through an ambiguous link drop.
+            s_motionLatched = false;
         }
     }
     portEXIT_CRITICAL(&vsMux);

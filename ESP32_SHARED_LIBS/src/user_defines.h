@@ -93,7 +93,10 @@
 #define TEST_MODE false
 
 /* Optional CAN bridge (ESP32-DualCAN) integration: vehicle signals over BLE, bridge-aware
-   vehicle-on / in-use gating, and the height-hold controller. 0 = normal upstream behavior;
+   vehicle-on / in-use gating, and the height-hold controller. 0 disables the bridge role,
+   bridge-aware vehicle-on/in-use gating, height-hold controller and deferred riseOnStart,
+   restoring legacy maintain/sensorless/compressor/RF paths (shared safety fixes such as REST
+   write-length validation, advertisement refresh and Wheel goal arbitration remain).
    1 = CAN bridge feature enabled (set this in the user settings file to opt in).
    This branch is the Tesla installation and ships with it enabled; upstream PR default is 0. */
 #define ENABLE_CAN_BRIDGE 1

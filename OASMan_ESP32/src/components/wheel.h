@@ -50,6 +50,8 @@ private:
     double waitForStableReading(int band);
     // Open `valve` for `ms`, then close it. Used by the fine phase.
     void openValveForMs(Solenoid *valve, uint32_t ms);
+    // Undo a bad vent (height-mode guard): open the air-up solenoid for roughly openMs (capped 1 s).
+    void undoVentWithAirUp(uint32_t openMs);
     // Log an offset sample from a manual valve move (watched by valve state each Wheel::loop tick).
     void captureManualOffsetSample();
     bool manualValveWasOpen = false;

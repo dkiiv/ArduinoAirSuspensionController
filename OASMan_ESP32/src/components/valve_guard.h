@@ -26,6 +26,7 @@ struct HeightValveGuard
     uint32_t startMs = 0;
     float startValue = 0.0f;
     int8_t direction = 0; // +1 = expected to rise (FLOW_UP), -1 = expected to fall (FLOW_DOWN)
+    uint32_t accumulatedOpenMs = 0; // fine phase: sum of valve-open burst durations for this direction
 
     void reset()
     {
@@ -33,6 +34,7 @@ struct HeightValveGuard
         startMs = 0;
         startValue = 0.0f;
         direction = 0;
+        accumulatedOpenMs = 0;
     }
 
     void arm(uint32_t nowMs, float value, int dir)
@@ -41,6 +43,7 @@ struct HeightValveGuard
         startMs = nowMs;
         startValue = value;
         direction = (dir >= 0) ? 1 : -1;
+        accumulatedOpenMs = 0;
     }
 
     uint32_t elapsedMs(uint32_t nowMs) const
@@ -53,7 +56,15 @@ struct HeightValveGuard
         return (value - startValue) * (float)direction;
     }
 
-    // True once the response window has elapsed without enough progress in the expected direction.
+    void noteOpenMs(uint32_t ms)
+    {
+        if (armed)
+            accumulatedOpenMs += ms;
+    }
+
+    // True once the response window has elapsed (wall-clock for a continuously-held valve, or
+    // accumulated open time across short fine bursts) without enough progress in the expected
+    // direction.
     bool check(uint32_t nowMs, float value) const
     {
         if (!armed)
@@ -61,6 +72,15 @@ struct HeightValveGuard
         if (HEIGHT_VALVE_GUARD_MS == 0u)
             return false;
         if (elapsedMs(nowMs) < (uint32_t)HEIGHT_VALVE_GUARD_MS)
+            return false;
+        return progress(value) < (float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+    }
+
+    bool checkOpenTime(float value) const
+    {
+        if (!armed || HEIGHT_VALVE_GUARD_MS == 0u)
+            return false;
+        if (accumulatedOpenMs < (uint32_t)HEIGHT_VALVE_GUARD_MS)
             return false;
         return progress(value) < (float)HEIGHT_VALVE_GUARD_MIN_DELTA;
     }

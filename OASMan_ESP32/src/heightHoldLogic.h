@@ -66,7 +66,6 @@ static constexpr float HH_DRIVE_FILTER_TAU_MS = 3000.0f;
 static constexpr float HH_PARK_FILTER_TAU_MS = 400.0f;
 static constexpr float HH_SPEED_DRIVE_MS = 0.5f;     // ~1.8 km/h
 static constexpr float HH_SPEED_STOP_MS = 0.2f;      // ~0.7 km/h
-static constexpr uint32_t HH_SPEED_LOSS_MS = 5000;   // speed signal lost -> treat as parked
 
 struct HeightHoldInputs
 {

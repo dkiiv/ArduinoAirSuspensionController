@@ -551,6 +551,24 @@ void Wheel::openValveForMs(Solenoid *valve, uint32_t ms)
     valve->close();
 }
 
+// Height-mode guard: undo a bad vent by refilling for roughly the time air was let out (capped 1 s).
+// Filling is the safe undo direction; a bad fill is never undone with a vent.
+void Wheel::undoVentWithAirUp(uint32_t openMs)
+{
+    Solenoid *undo = getInSolenoid();
+    getOutSolenoid()->close();
+    bool canUndo = true;
+#if SIX_VALVE_MANIFOLD == true
+    canUndo = getManifold()->canOpenDirectionSixValveThreadSafe(undo);
+#endif
+    if (!canUndo)
+        return;
+    uint32_t undoMs = openMs > 1000u ? 1000u : openMs;
+    undo->open();
+    delay(undoMs);
+    undo->close();
+}
+
 // Precision (fine) phase: hone in on the EXACT goal with short valve bursts read off the accurate
 // valve-closed reading. Bursts start sized to the error and shrink by FINE_PULSE_OVERSHOOT_SHRINK each time
 // the reading crosses the goal (anti-oscillation). No thread sync (bursts are quick and local). Runs in both
@@ -563,6 +581,11 @@ bool Wheel::achieveFineGoal()
     bool sized = false;
     int stallCount = 0;
     int lastErr = 0;
+#if ENABLE_CAN_BRIDGE
+    HeightValveGuard guard;
+    int8_t guardDir = FLOW_NONE;
+    float guardStartPressure = 0.0f;
+#endif
 
     for (;;)
     {
@@ -580,6 +603,32 @@ bool Wheel::achieveFineGoal()
         {
             return false;
         }
+#if ENABLE_CAN_BRIDGE
+        // Height-mode response guard across accumulated fine bursts in the same direction: if the
+        // sensor has not moved in the commanded direction after >= guard window of actual valve-open
+        // time, stop (same sensor-fault vs no-flow distinction and vent-undo rules as the coarse loop).
+        if (getheightSensorMode() && guard.armed && guard.checkOpenTime((float)trueVal))
+        {
+            const float hProgress = guard.progress((float)trueVal);
+            const float pProgress = (this->pressureValue - guardStartPressure) * (float)guard.direction;
+            const bool wrongDirection = hProgress < -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+            const bool airFlowed = pProgress >= (float)HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA;
+            const bool sensorFault = wrongDirection || airFlowed;
+            Serial.printf("Wheel %u: height sensor no/wrong response to fine %s after %lu open ms "
+                          "(h %.1f -> %.1f, p %.1f -> %.1f) -> stop%s\n",
+                          (unsigned)this->thisWheelNum, (guard.direction > 0) ? "fill" : "vent",
+                          (unsigned long)guard.accumulatedOpenMs, guard.startValue, (double)trueVal,
+                          (double)guardStartPressure, (double)this->pressureValue,
+                          sensorFault ? " (sensor fault latched)" : " (no flow)");
+            if (sensorFault)
+            {
+                this->setHeightSensorFault((float)trueVal);
+                if (guard.direction < 0)
+                    this->undoVentWithAirUp(guard.accumulatedOpenMs);
+            }
+            return false;
+        }
+#endif
         int err = this->pressureGoal - (int)lround(trueVal);
         if (abs(err) <= modeTune.deadband)
         {
@@ -624,6 +673,14 @@ bool Wheel::achieveFineGoal()
         }
         prevDir = dir;
 
+#if ENABLE_CAN_BRIDGE
+        if (getheightSensorMode() && dir != guardDir)
+        {
+            guardStartPressure = this->pressureValue;
+            guard.arm((uint32_t)millis(), (float)trueVal, dir);
+            guardDir = dir;
+        }
+#endif
         Solenoid *valve = (dir == FLOW_UP) ? getInSolenoid() : getOutSolenoid();
         (dir == FLOW_UP ? getOutSolenoid() : getInSolenoid())->close();
         bool canOpen = true;
@@ -639,6 +696,10 @@ bool Wheel::achieveFineGoal()
         if (canOpen)
         {
             this->openValveForMs(valve, (uint32_t)burstMs);
+#if ENABLE_CAN_BRIDGE
+            if (getheightSensorMode() && guardDir == dir)
+                guard.noteOpenMs((uint32_t)burstMs);
+#endif
         }
         else
         {
@@ -715,21 +776,7 @@ void Wheel::goalRoutine() {
                               (unsigned long)openMs, guard.startValue, atFault, valveStartPressure,
                               (double)this->pressureValue, sensorFault ? " (sensor fault latched)" : " (no flow)");
                 if (dir == FLOW_DOWN && sensorFault)
-                {
-                    Solenoid *undo = getInSolenoid();
-                    getOutSolenoid()->close();
-                    bool canUndo = true;
-#if SIX_VALVE_MANIFOLD == true
-                    canUndo = getManifold()->canOpenDirectionSixValveThreadSafe(undo);
-#endif
-                    if (canUndo)
-                    {
-                        uint32_t undoMs = openMs > 1000u ? 1000u : openMs;
-                        undo->open();
-                        delay(undoMs);
-                        undo->close();
-                    }
-                }
+                    this->undoVentWithAirUp(openMs);
                 valveWasOpened = false;
                 guard.reset();
                 cancelled = true;
