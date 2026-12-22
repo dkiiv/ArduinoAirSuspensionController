@@ -70,10 +70,10 @@ private:
     // Height-mode valve response guard state (see components/valve_guard.h). A latched fault blocks
     // automatic height goals until the height reading changes plausibly (>= clear delta) or height
     // mode is turned off; explicit User goals are still accepted.
-    bool heightSensorFault = false;
+    std::atomic<bool> heightSensorFault{false};
     float heightSensorFaultValue = 0.0f;
     bool heightGuardTripped = false; // this goal's coarse/fine guard tripped: stop recheck rounds too
-    bool heightSensorFaultActive() const { return heightSensorFault; }
+    bool heightSensorFaultActive() const { return heightSensorFault.load(); }
     void setHeightSensorFault(float reading);
     void updateHeightSensorFault();
     // Goal arbitration: an automatic (height-hold) goal never overwrites a running goal; an explicit

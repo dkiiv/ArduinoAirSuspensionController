@@ -19,6 +19,25 @@
 #ifndef HEIGHT_VALVE_GUARD_MIN_DELTA
 #define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
 #endif
+#ifndef HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA
+#define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f
+#endif
+
+struct HeightGuardVerdict
+{
+    bool wrongDirection; // height moved opposite the commanded direction
+    bool airFlowed;      // bag pressure moved >= min delta in the expected direction
+    bool sensorFault;    // wrongDirection || airFlowed; no/no-flow -> false
+};
+
+static inline HeightGuardVerdict classifyHeightGuard(float hProgress, float pProgress)
+{
+    HeightGuardVerdict v;
+    v.wrongDirection = hProgress < -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+    v.airFlowed = pProgress >= (float)HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA;
+    v.sensorFault = v.wrongDirection || v.airFlowed;
+    return v;
+}
 
 struct HeightValveGuard
 {

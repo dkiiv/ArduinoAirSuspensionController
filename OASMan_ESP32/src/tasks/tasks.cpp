@@ -106,7 +106,6 @@ void task_wheel(void *parameters)
 void task_heightHold(void *parameters)
 {
     (void)parameters;
-    heightHoldSetup();
     for (;;)
     {
         heightHoldLoop();
@@ -131,6 +130,10 @@ void task_trainAI(void *parameters)
 
 void setup_tasks()
 {
+#if ENABLE_CAN_BRIDGE
+    // Create the height-hold mutex / reset logic before any task can call height-hold hooks.
+    heightHoldSetup();
+#endif
 
     //   Bluetooth Task
 
@@ -197,7 +200,7 @@ void setup_tasks()
     xTaskCreate(
         task_heightHold,
         "Height Hold",
-        512 * 4,
+        512 * 6,
         NULL,
         1000,
         NULL);

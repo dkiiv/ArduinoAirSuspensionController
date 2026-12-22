@@ -3,6 +3,8 @@
 #include "vehicleSignals.h"
 #include <atomic>
 #include "heightHold.h"
+#include "components/in_use_logic.h"
+#include "components/profile_index.h"
 #pragma region variables
 
 static void loadProfileAirOut(); // internal air-out command (defined near loadProfileAirUp)
@@ -302,13 +304,16 @@ std::atomic<bool> activeProfileCommanded{false};
 byte getActiveProfileIndex()
 {
     // Before any preset command, height hold targets the configured base profile rather than
-    // implicitly assuming profile 0 (which the user may have customized).
-    return activeProfileCommanded.load() ? activeProfileIndex.load() : getbaseProfile();
+    // implicitly assuming profile 0 (which the user may have customized). Sanitize the fallback:
+    // baseProfile can be set by a BLE client or a corrupt NVS entry, and readProfile() indexes
+    // the fixed profile[] array with it.
+    const long long raw = activeProfileCommanded.load() ? (long long)activeProfileIndex.load() : (long long)getbaseProfile();
+    return (byte)profileIndexSanitized(raw, MAX_PROFILE_COUNT, RIDE_HEIGHT_PRESET_NUMBER);
 }
 
 static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
 {
-    if (profileIndex >= MAX_PROFILE_COUNT)
+    if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
     {
         return;
     }
@@ -334,7 +339,7 @@ static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
             heightHoldCancelAutoGoals(false); // user preset / air-out preempts automatic work
         else
             heightHoldCancelAutoGoals(true); // rise-on-start supersedes hold goals, keeps protective fills
-        if (!airOut)
+        if (!airOut && !autoSource)
             twistAdjusted = heightHoldAdjustPresetGoals(goals);
     }
     initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
@@ -400,27 +405,33 @@ bool isVehicleOn()
 // A parked, awake car with nobody in it and no phone app is NOT "in use".
 bool isVehicleInUse()
 {
-    if (getBLEConnectedClientCount() > 0)
-        return true;
-    // Motion unresolved (last seen driving / not in P, no fresh parked report since): treat the
-    // vehicle as in-use so it stays in CAUTION with min-ride protection instead of selecting OFF.
-    if (vehicleSignalsMotionUnresolved())
-        return true;
+    InUseInputs in = {};
+    in.motionUnresolved = vehicleSignalsMotionUnresolved();
     VehicleSignals v;
-    if (vehicleSignalsBridgeConnected() && vehicleSignalsGet(v))
+    in.haveBridge = vehicleSignalsBridgeConnected() && vehicleSignalsGet(v);
+    if (in.haveBridge)
     {
-        if (v.gearValid && v.gear != CAN_GEAR_P)
-            return true;
-        if (v.speedValid && v.speedMs > 0.2f)
-            return true;
+        in.bridgeAwake = v.awake;
+        in.bridgeGearValid = v.gearValid;
+        in.bridgeGear = v.gear;
+        in.bridgeSpeedValid = v.speedValid;
+        in.bridgeSpeedMs = v.speedMs;
     }
+    in.bleClientCount = getBLEConnectedClientCount();
 #if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
-    return false; // BT-only board: phone / bridge state are the only in-use evidence
+    in.btOnlyBoard = true;
+    in.accBoard = false;
+    in.accWireOn = false;
 #elif ACCESSORY_WIRE_FUNCTIONALITY
-    return isVehicleOn(); // accessory-wire builds: ACC wire is valid in-use evidence
+    in.btOnlyBoard = false;
+    in.accBoard = true;
+    in.accWireOn = isVehicleOn();
 #else
-    return false; // no-ACC build (v2): no wire fallback; phone or bridge gear/speed only
+    in.btOnlyBoard = false;
+    in.accBoard = false;
+    in.accWireOn = false;
 #endif
+    return computeVehicleInUse(in);
 }
 
 bool isKeepAliveTimerExpired()

@@ -44,7 +44,7 @@ bool vehicleSignalsBridgeConnected()
 void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
 {
     portENTER_CRITICAL(&vsMux);
-    const bool seqAdvanced = !s_haveSeq || r.seq != s_lastSeq;
+    const bool seqAdvanced = !s_haveSeq || ((int32_t)(r.seq - s_lastSeq) > 0);
     const bool sourceFresh = (uint32_t)r.sample_age_ms <= CAN_BRIDGE_REPORT_STALE_MS;
     if (seqAdvanced)
     {
@@ -77,10 +77,10 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
         else if (s_motionLatched &&
                  (uint32_t)(nowMs - s_lastAwakeMs) >= CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS)
         {
-            // Sustained fresh reports with no CAN traffic (awake=0) = the car has gone to sleep/off.
-            // Clearing lets isVehicleInUse() drop to false -> height hold OFF (no valve activity);
-            // a bridge disconnect/link loss does not take this path, so the motion latch still holds
-            // through an ambiguous link drop.
+            // A fresh report with awake=0 received at least 30 s after the last awake report means
+            // the car has gone to sleep/off. Clearing lets isVehicleInUse() drop to false -> height
+            // hold OFF (no valve activity); a bridge disconnect/link loss does not take this path,
+            // so the motion latch still holds through an ambiguous link drop.
             s_motionLatched = false;
         }
     }
@@ -93,6 +93,10 @@ void vehicleSignalsOnBridgeDisconnect(uint32_t nowMs)
     portENTER_CRITICAL(&vsMux);
     s_haveReport = false;
     s_bridgeConnected = false;
+    // Reconnect accepts the first report regardless of seq; this lets a rebooted bridge (seq/uptime
+    // reset to a smaller value) resume without being treated as frozen, while the monotonic seq
+    // check still rejects older/out-of-order reports within a connection.
+    s_haveSeq = false;
     portEXIT_CRITICAL(&vsMux);
 }
 

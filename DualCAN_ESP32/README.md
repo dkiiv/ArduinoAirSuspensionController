@@ -181,7 +181,9 @@ The manifold's existing GATT server is used; no new GATT service.
    client that sets the role byte without it is rejected), accepts only one bridge, and records the
    connection as the CAN bridge: it is **excluded from `getBLEConnectedClientCount()`** (not a phone/UI
    client) and its vehicle state drives `isVehicleOn()` (vehicle-on) instead of the phone connection.
-3. Every 100 ms write a `CANREPORT` packet (cmd 40) to REST (all REST writes must be exactly 104 bytes):
+3. Every 100 ms write a `CANREPORT` packet (cmd 40) to REST. CANREPORT/auth writes from the bridge are
+   exactly 104 bytes; the manifold also accepts two legacy short app string commands (BROADCASTNAME,
+   UPDATESTATUSREQUEST) but rejects every other short/truncated write:
 
 | args offset | Type | Field |
 |---|---|---|
@@ -249,7 +251,8 @@ decoded values every 10 s. On the board:
   The upstream mobile app default is still 202777; this 202778 default is a Tesla-branch choice and is
   documented to be reverted to 202777 before an upstream PR (with the DualCAN build matching).
 - **Manifold opt-in:** the manifold must be built with `ENABLE_CAN_BRIDGE 1` in `user_defines.h` for the
-  bridge role / CANREPORT / height-hold integration to be active; `0` is the upstream-compatible default.
+  bridge role / CANREPORT / height-hold integration to be active; `0` is the intended upstream-PR default
+  (shared branch fixes such as REST write-length validation and advertisement refresh remain active).
 
 ## Not yet done / next
 

@@ -96,9 +96,10 @@ int main(void)
     check(vehicleSignalsMotionUnresolved(), "disconnect does not clear the motion latch");
 
     // Reconnect: a fresh asleep report after a long gap clears the latch (quiet timeout elapsed).
+    // Use a smaller seq (bridge rebooted): disconnect reset accepts the first report after reconnect.
     vehicleSignalsSetBridgeConnected(true);
     g_ms = 74000;
-    vehicleSignalsOnReport(make_report(11, false, false, 0, false, CAN_GEAR_UNKNOWN), g_ms);
+    vehicleSignalsOnReport(make_report(1, false, false, 0, false, CAN_GEAR_UNKNOWN), g_ms);
     check(!vehicleSignalsMotionUnresolved(), "fresh asleep report after reconnect clears latch (quiet >= 30 s)");
     check(!vehicleSignalsCanCaution(), "fresh asleep report after reconnect is not caution");
 
@@ -113,6 +114,22 @@ int main(void)
     }
     check(vehicleSignalsMotionUnresolved(), "frozen/repeated seq parked report does not clear latch");
     check(vehicleSignalsCanCaution(), "frozen seq is caution");
+    // Older/out-of-order seq is not "advancing" either.
+    g_ms += 500;
+    vehicleSignalsOnReport(make_report(12, true, true, 0, true, CAN_GEAR_P), g_ms);
+    check(vehicleSignalsMotionUnresolved(), "older seq does not clear latch / refresh history");
+    check(vehicleSignalsCanCaution(), "older seq does not refresh freshness");
+
+    // 32-bit seq wrap: near-max seq -> wrapped small seq is still advancing.
+    vehicleSignalsOnBridgeDisconnect(g_ms);
+    vehicleSignalsSetBridgeConnected(true);
+    g_ms = 130000;
+    vehicleSignalsOnReport(make_report(0xFFFFFF00u, true, true, 2000, true, CAN_GEAR_D), g_ms);
+    check(vehicleSignalsMotionUnresolved(), "pre-wrap moving report latches");
+    g_ms = 130100;
+    vehicleSignalsOnReport(make_report(0x00000040u, true, true, 0, true, CAN_GEAR_P), g_ms);
+    check(!vehicleSignalsMotionUnresolved() && !vehicleSignalsCanCaution(),
+          "wrapped seq is accepted as advancing (parked report clears latch)");
 
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

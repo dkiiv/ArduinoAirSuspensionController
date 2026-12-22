@@ -21,3 +21,17 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     ../src/vehicleSignals.cpp test_vehicle_signals.cpp \
     -lm -o "$OUT3"
 "$OUT3"
+
+OUT4="${TMPDIR:-/tmp}/oasman_in_use_logic_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../src -I ../../ESP32_SHARED_LIBS/src \
+    test_in_use_logic.cpp \
+    -lm -o "$OUT4"
+"$OUT4"
+
+OUT5="${TMPDIR:-/tmp}/oasman_profile_index_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../src \
+    test_profile_index.cpp \
+    -lm -o "$OUT5"
+"$OUT5"

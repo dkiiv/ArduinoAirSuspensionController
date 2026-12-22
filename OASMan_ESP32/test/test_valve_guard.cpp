@@ -79,6 +79,16 @@ int main(void)
     g.reset();
     check(g.accumulatedOpenMs == 0 && !g.armed, "reset clears accumulated open time");
 
+    // Classification: no-flow vs pressure-proven flow vs wrong direction.
+    HeightGuardVerdict v = classifyHeightGuard(0.0f, 0.0f);
+    check(!v.sensorFault && !v.wrongDirection && !v.airFlowed, "no height change + no pressure change = no flow");
+    v = classifyHeightGuard(0.0f, HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA + 0.1f);
+    check(v.sensorFault && v.airFlowed, "pressure-proven flow with no height response = sensor fault");
+    v = classifyHeightGuard(-1.0f, 0.0f);
+    check(v.sensorFault && v.wrongDirection, "wrong-direction height = sensor fault");
+    v = classifyHeightGuard(0.5f, 0.0f);
+    check(!v.sensorFault, "healthy height progress = no fault");
+
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

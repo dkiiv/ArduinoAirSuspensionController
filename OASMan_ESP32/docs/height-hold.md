@@ -6,8 +6,9 @@ per-wheel `Wheel::maintainPressure()` behaviour for height-sensor cars.
 
 **Feature flag:** everything in this document (height hold, CAN-bridge-aware gating, deferred
 `riseOnStart`) is compiled only when `ENABLE_CAN_BRIDGE` is `1` in `ESP32_SHARED_LIBS/src/user_defines.h`.
-`0` is the upstream-PR default and compiles out the bridge role, bridge-aware vehicle-on/in-use gating,
-height-hold controller and deferred `riseOnStart`, restoring legacy `Wheel::maintainPressure()` /
+`0` is the intended upstream-PR default (`origin/main` has no such define until this lands) and disables
+the bridge role/auth, bridge-aware vehicle-on/in-use gating (helpers remain compiled but are not called),
+height-hold controller/task and deferred `riseOnStart`, restoring legacy `Wheel::maintainPressure()` /
 sensorless / immediate `riseOnStart` paths (shared fixes in the branch — REST write-length validation,
 BLE advertisement refresh, Wheel goal arbitration/cancellation infrastructure — remain active). This Tesla
 branch ships with `ENABLE_CAN_BRIDGE 1`.
@@ -95,9 +96,11 @@ ACC-only build without a bridge). Missing speed is never treated as "parked" (ne
 last reported driving / not in P and then the link drops or CAN goes all-zero, the motion latch keeps the
 vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with fill-only/min-ride protection
 instead of selecting OFF. The latch clears on a fresh awake parked report (speed ≤0.2 m/s, gear P), or
-after `CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS` (30 s) of fresh reports with `awake=0` (the car has shut down /
-gone to sleep — height hold then drops to OFF with no valve activity). A bridge disconnect does not clear
-the latch (link loss stays conservative).
+when a fresh report with `awake=0` arrives at least `CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS` (30 s) after the
+last awake report (the car has shut down / gone to sleep). A fresh bridge report with `awake=0` also makes
+`isVehicleInUse()` false even with a connected phone app or ACC wire, so height hold reaches OFF with no
+automatic valve activity (explicit user goals still work). A bridge disconnect does not clear the latch
+(link loss stays conservative).
 
 CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
 CANREPORT with an advancing seq, manifold rejects reports older than 1 s or with a frozen seq, and only
@@ -144,11 +147,15 @@ is paused while caution is active.
   (`initPressureGoalAuto` / `Protective` / `Maintain` / `Sensorless` / `RiseOnStart` return false); explicit
   **User** goals are still executed. The fault clears automatically when height mode is turned off or the
   raw height reading changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %) while the wheel is idle. Serial:
-  `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)`.
+  `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 76.0) -> stop (sensor fault latched)`.
+  (A no-flow result would show unchanged pressure with `(no flow)` and no latch.)
   This guard covers both the coarse drive loop and the fine-pulse phase (fine bursts accumulate actual
   valve-open time per direction until the 500 ms response window is reached; direction changes re-arm
-  the baseline). A trip in either phase also ends the routine's final cross-corner recheck rounds
+  the baseline; a fine stall after `FINE_PULSE_MAX_TRIES` uses the same pressure/no-flow classification
+  and stops the routine). A trip in either phase also ends the routine's final cross-corner recheck rounds
   (`heightGuardTripped`) so the same routine cannot re-enter the fine phase and vent again.
+  Manual direct valve control (BLE valve characteristic / gamepad) is an explicit path and is not
+  sensor-guarded or arbitrated by this controller; height hold waits while any valve is open.
 - **Preset change while parked on a twist:** `loadProfileAirUp()` calls
   `heightHoldAdjustPresetGoals()` so the explicit goals go to `preset ± twist` (preserves the twist).
 - **Settling/cooldown:** waits for all wheels idle + 1.2 s grace; 2.5 s cooldown between automatic
@@ -183,7 +190,7 @@ HEIGHTHOLD: leak/sag noted on REAR_DRIVER h=43.0 p=80.0 (vehicle OFF - no air ad
 HEIGHTHOLD: REAR_PASSENGER -> 50% (load, h=44.0)
 HEIGHTHOLD: DRIVING (vehicle ON, twist=0.0 (none))
 HEIGHTHOLD: FRONT_DRIVER -> 70% (preset, h=50.0)
-Wheel 0: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 80.0) -> stop (sensor fault latched)
+Wheel 0: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 76.0) -> stop (sensor fault latched)
 ```
 
 ## Tunables (`src/heightHoldLogic.h`)
@@ -237,8 +244,10 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   automatic hold goals are cancelled (flat driving targets rebuild); on driving→parked automatic hold
   goals are cancelled so twist adoption/reissue can run. Min-ride is evaluated before any activity/grace
   return so a floor crossing is requested immediately even while another wheel is active.
-- `isVehicleInUse()`: phone or bridge gear≠P/speed>0 or (accessory-wire builds only) ACC wire or
-  motion-unresolved latch. BT-only and no-ACC (v2) builds do not get an always-true wire fallback.
+- `isVehicleInUse()`: phone app connected, or bridge gear≠P / speed > 0.2 m/s (fresh awake bridge report),
+  or ACC wire (accessory-wire builds), or the motion-unresolved latch; a fresh bridge report with
+  `awake=0` returns false (car asleep) even with phone/ACC. BT-only and no-ACC (v2) builds do not get an
+  always-true wire fallback.
 - `loadProfileAirUp()`: cancels an automatic hold goal, records the active profile (before any preset
   command height hold targets the configured **base profile**, not implicitly profile 0), and applies
   the accepted twist to height-mode goals. `loadProfileAirUpAuto()` is the cancellable automatic variant.
@@ -259,19 +268,22 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **77/77** height-hold checks over 22
-  scenarios (previous 20 plus bridgeless fill-only / never-vent checks), **18/18** valve-guard checks and
-  **21/21** `vehicleSignals` checks:
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **83/83** height-hold checks over 21
+  scenarios, **22/22** valve-guard checks, **25/25** `vehicleSignals` checks, **12/12** in-use
+  decision checks and **8/8** profile-index bounds checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);
   no-speed-is-caution (fill-only bridgeless, never vent); twist edge cases (single-corner drop rejected,
   below-min re-adopts twist); OFF load-then-leak; disable/re-enable cleanup; min-ride during activity
   (normal + caution); disabled; valve guard timing/direction/fine accumulated-open-time/undo-fault
-  rules/32-bit wrap; 21/21 vehicleSignals checks (motion-latch set/clear, 30 s asleep clear, disconnect
-  keeps latch, frozen seq, caution rules) via a small host Arduino stub.
+  rules/32-bit wrap; 25/25 vehicleSignals checks (motion-latch set/clear, sleep clear, disconnect
+  keeps latch, frozen/older/wrapped seq, reconnect seq reset, caution rules) via a small host Arduino
+  stub; 12/12 in-use decision checks (bridgeless phone, bridge gear/speed, ACC wire, motion latch,
+  awake=0 asleep overriding phone/ACC); twist reset across OFF→ON and no adoption while creeping
+  0.2–0.5 m/s.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
-  `ENABLE_CAN_BRIDGE 1`; `0` compiles out the bridge/height-hold paths and uses the legacy control paths).
+  `ENABLE_CAN_BRIDGE 1`; `0` disables the bridge/height-hold paths and uses the legacy control paths).
 
 ## Open / limits
 

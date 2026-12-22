@@ -746,6 +746,41 @@ static void test_min_ride_during_activity(void)
           "caution: min-ride emits immediate air-up-only fill despite anyActive");
 }
 
+static void test_twist_off_on_and_creep(void)
+{
+    printf("twist reset across OFF->ON and no adoption while creeping\n");
+    Sim s;
+    s.in.height[0] = 45.0f;
+    s.in.height[3] = 45.0f;
+    s.in.height[1] = 55.0f;
+    s.in.height[2] = 55.0f;
+    s.run(12);
+    check(s.logic.twistValid() && near(s.logic.twist(), -5.0f, 0.1f), "twist accepted while parked on diagonal");
+    s.in.inUse = false;
+    for (int i = 0; i < 10; i++)
+        s.tick();
+    check(!s.logic.twistValid(), "OFF clears accepted ground twist");
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.height[i] = 50.0f;
+    s.in.inUse = true;
+    s.run(12);
+    check(!s.logic.twistValid(), "flat wake re-measure does not restore the old twist");
+    check(s.last.goal[0] == 50 && s.last.goal[1] == 50 && s.last.goal[2] == 50 && s.last.goal[3] == 50,
+          "wake on flat uses flat preset targets (no stale twist offsets)");
+
+    Sim c;
+    c.in.speedMs = 0.4f; // creeping: below drive threshold 0.5, above stop 0.2
+    c.in.height[0] = 45.0f;
+    c.in.height[3] = 45.0f;
+    c.in.height[1] = 55.0f;
+    c.in.height[2] = 55.0f;
+    c.run(15);
+    check(!c.logic.twistValid() && c.last.state == HH_PARKED, "no twist adoption while creeping 0.2-0.5 m/s");
+    c.in.speedMs = 0.1f; // stopped
+    c.run(15);
+    check(c.logic.twistValid() && near(c.logic.twist(), -5.0f, 0.1f), "twist adopted once stopped (<0.2 m/s)");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -777,6 +812,7 @@ int main(void)
     test_off_load_then_leak();
     test_reenable_cleanup();
     test_min_ride_during_activity();
+    test_twist_off_on_and_creep();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

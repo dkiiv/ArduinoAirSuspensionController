@@ -229,6 +229,12 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     if (!in.inUse)
     {
         out.state = HH_OFF;
+        // Drop any previously accepted ground twist: the car may be moved/jacked/air-out while off
+        // and the spot must be re-measured at the next wake (only parked-with-evidence adopts twist).
+        twistValid_ = false;
+        twistW_ = 0.0f;
+        driving_ = false;
+        needAdoptTwist_ = false;
         if (in.anyActive)
         {
             // A goal started before the vehicle went off is still running: don't snapshot or judge
@@ -301,10 +307,10 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         offRefValid_ = false;
         stable_ = false;
         stableSince_ = 0;
-        if (!driving_ && !twistValid_)
+        if (!driving_)
         {
             // First time we see the car in use while parked (boot / after an off period): measure the
-            // ground twist after a short settle unless a previous stop already measured it.
+            // ground twist after a short settle (the OFF branch drops any stale twist).
             needAdoptTwist_ = true;
             adoptSince_ = in.nowMs;
         }
@@ -439,7 +445,17 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         }
         if (in.nowMs - adoptSince_ < HH_ADOPT_SETTLE_MS)
             return;
-        // Measure the diagonal (pure twist) height pattern vs the preset plane.
+        // Only adopt ground twist when the car is actually stopped (< stop speed), not while creeping
+        // in the 0.2..0.5 m/s band that is still classified as parked/hold.
+        if (in.speedMs >= HH_SPEED_STOP_MS)
+        {
+            adoptSince_ = in.nowMs;
+            return;
+        }
+        // Measure the diagonal (pure twist) height pattern vs the preset plane. Clear any previous
+        // twist first so a flat/rejected measurement cannot leave an old diagonal active.
+        twistValid_ = false;
+        twistW_ = 0.0f;
         float e[HH_CORNERS];
         for (int i = 0; i < HH_CORNERS; i++)
             e[i] = in.height[i] - preset_[i];

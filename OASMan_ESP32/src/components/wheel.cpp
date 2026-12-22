@@ -281,17 +281,17 @@ void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> o
 
 void Wheel::setHeightSensorFault(float reading)
 {
-    this->heightSensorFault = true;
     this->heightSensorFaultValue = reading;
+    this->heightSensorFault.store(true);
 }
 
 void Wheel::updateHeightSensorFault()
 {
-    if (!this->heightSensorFault)
+    if (!this->heightSensorFault.load())
         return;
     if (!getheightSensorMode())
     {
-        this->heightSensorFault = false;
+        this->heightSensorFault.store(false);
         this->heightSensorFaultValue = 0.0f;
         return;
     }
@@ -303,7 +303,7 @@ void Wheel::updateHeightSensorFault()
     {
         Serial.printf("Wheel %u: height sensor fault cleared (reading %.1f -> %.1f)\n",
                       (unsigned)this->thisWheelNum, this->heightSensorFaultValue, this->levelValue);
-        this->heightSensorFault = false;
+        this->heightSensorFault.store(false);
         this->heightSensorFaultValue = 0.0f;
     }
 }
@@ -315,7 +315,7 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
 #if ENABLE_CAN_BRIDGE
     // Height-mode valve-response guard tripped: block automatic height goals until the sensor
     // reading changes plausibly. Explicit User commands are still executed.
-    if (getheightSensorMode() && this->heightSensorFault && source != GoalSource::User)
+    if (getheightSensorMode() && this->heightSensorFault.load() && source != GoalSource::User)
         return false;
 #endif
     if (newPressure > (getheightSensorMode() ? getHeightSensorMax() * 1.03f : getbagMaxPressure()))
@@ -368,6 +368,23 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
                     this->pendingSource = (uint8_t)GoalSource::Protective;
                     this->pendingTwistAdjusted = false;
                     this->pendingOnComplete = nullptr;
+                    this->pendingGoalValid = true;
+                    this->cancelGoalRequested.store(true);
+                    return true;
+                }
+                if (source == GoalSource::RiseOnStart)
+                {
+                    if (cur == (uint8_t)GoalSource::User)
+                        return false; // never preempt an explicit user command
+                    if (this->pendingGoalValid && this->pendingSource == (uint8_t)GoalSource::User)
+                        return false; // keep a queued explicit user goal ahead of rise-on-start
+                    // Rise-on-start preempts automatic work (including an active Protective fill):
+                    // cancel the routine and queue the preset load for immediately after it exits.
+                    this->pendingGoal = newPressure;
+                    this->pendingOnlyAirUp = onlyAirUp;
+                    this->pendingSource = (uint8_t)GoalSource::RiseOnStart;
+                    this->pendingTwistAdjusted = twist;
+                    this->pendingOnComplete = std::move(onComplete);
                     this->pendingGoalValid = true;
                     this->cancelGoalRequested.store(true);
                     return true;
@@ -610,11 +627,10 @@ bool Wheel::achieveFineGoal()
         // time, stop (same sensor-fault vs no-flow distinction and vent-undo rules as the coarse loop).
         if (getheightSensorMode() && guard.armed && guard.checkOpenTime((float)trueVal))
         {
-            const float hProgress = guard.progress((float)trueVal);
-            const float pProgress = (this->pressureValue - guardStartPressure) * (float)guard.direction;
-            const bool wrongDirection = hProgress < -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
-            const bool airFlowed = pProgress >= (float)HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA;
-            const bool sensorFault = wrongDirection || airFlowed;
+            const HeightGuardVerdict verdict = classifyHeightGuard(
+                guard.progress((float)trueVal),
+                (this->pressureValue - guardStartPressure) * (float)guard.direction);
+            const bool sensorFault = verdict.sensorFault;
             Serial.printf("Wheel %u: height sensor no/wrong response to fine %s after %lu open ms "
                           "(h %.1f -> %.1f, p %.1f -> %.1f) -> stop%s\n",
                           (unsigned)this->thisWheelNum, (guard.direction > 0) ? "fill" : "vent",
@@ -649,6 +665,32 @@ bool Wheel::achieveFineGoal()
         {
             if (++stallCount >= FINE_PULSE_MAX_TRIES)
             {
+#if ENABLE_CAN_BRIDGE
+                // Fine-pulse stall in height mode: the guard may not have reached its 500 ms open-time
+                // window because bursts are short (<=150 ms) and this guard is per call. Classify the
+                // stall with the same pressure-proven-flow / wrong-direction rules and stop the
+                // routine's recheck rounds too.
+                if (getheightSensorMode() && guard.armed)
+                {
+                    const HeightGuardVerdict verdict = classifyHeightGuard(
+                        guard.progress((float)trueVal),
+                        (this->pressureValue - guardStartPressure) * (float)guard.direction);
+                    const bool sensorFault = verdict.sensorFault;
+                    Serial.printf("Wheel %u: height sensor fine-pulse stall %s after %lu open ms "
+                                  "(h %.1f -> %.1f, p %.1f -> %.1f) -> stop%s\n",
+                                  (unsigned)this->thisWheelNum, (guard.direction > 0) ? "fill" : "vent",
+                                  (unsigned long)guard.accumulatedOpenMs, guard.startValue, (double)trueVal,
+                                  (double)guardStartPressure, (double)this->pressureValue,
+                                  sensorFault ? " (sensor fault latched)" : " (no flow)");
+                    if (sensorFault)
+                    {
+                        this->setHeightSensorFault((float)trueVal);
+                        if (guard.direction < 0)
+                            this->undoVentWithAirUp(guard.accumulatedOpenMs);
+                    }
+                    this->heightGuardTripped = true;
+                }
+#endif
                 return false;
             }
         }
@@ -687,8 +729,10 @@ bool Wheel::achieveFineGoal()
         (dir == FLOW_UP ? getOutSolenoid() : getInSolenoid())->close();
         bool canOpen = true;
 #if SIX_VALVE_MANIFOLD == true
+#if ENABLE_CAN_BRIDGE
         if (dir == FLOW_DOWN)
             getCompressor()->pauseForVent(600); // let exhaust open: pause compressor/tank hold
+#endif
         canOpen = getManifold()->canOpenDirectionSixValveThreadSafe(valve);
 #endif
         if (this->cancelGoalRequested.load())
@@ -760,15 +804,13 @@ void Wheel::goalRoutine() {
             {
                 const uint32_t openMs = guard.elapsedMs((uint32_t)millis());
                 const float atFault = (float)this->getSelectedInputValue();
-                const float hProgress = guard.progress(atFault);
-                const float pProgress = (this->pressureValue - valveStartPressure) * (float)dir;
                 // Sensor fault only when the reading moved the wrong way, or when bag pressure shows air
                 // actually flowed (>= min pressure delta in the expected direction) while height did not
                 // respond. No height change AND no pressure change = no flow (empty tank / stuck valve):
                 // stop this goal but don't latch a sensor fault, so a later retry/min-ride can still work.
-                const bool wrongDirection = hProgress < -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
-                const bool airFlowed = pProgress >= (float)HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA;
-                const bool sensorFault = wrongDirection || airFlowed;
+                const HeightGuardVerdict verdict = classifyHeightGuard(
+                    guard.progress(atFault), (this->pressureValue - valveStartPressure) * (float)dir);
+                const bool sensorFault = verdict.sensorFault;
                 valve->close();
                 if (sensorFault)
                     this->setHeightSensorFault(atFault);
@@ -864,8 +906,10 @@ void Wheel::goalRoutine() {
             {
                 bool canOpen = true;
 #if SIX_VALVE_MANIFOLD == true
+#if ENABLE_CAN_BRIDGE
                 if (dir == FLOW_DOWN)
                     getCompressor()->pauseForVent(600); // let exhaust open: pause compressor/tank hold
+#endif
                 canOpen = getManifold()->canOpenDirectionSixValveThreadSafe(valve);
 #endif
                 if (canOpen)
@@ -925,7 +969,7 @@ void Wheel::goalRoutine() {
         {
             std::lock_guard<std::mutex> lk(goalMx);
             flagStartPressureGoalRoutine[thisWheelNum] = false;
-            const bool wasCancelled = cancelled || cancelGoalRequested.load();
+            const bool wasCancelled = cancelled || cancelGoalRequested.load() || this->heightGuardTripped;
             if (!wasCancelled && this->onPressureGoalComplete)
             {
                 cbToRun = std::move(this->onPressureGoalComplete);
@@ -946,10 +990,11 @@ void Wheel::goalRoutine() {
                 // that was explicitly queued to preempt an automatic routine (its pending entry is
                 // discarded on OFF by cancelAutoGoalIfActive(false)).
                 const bool faultBlocksAuto =
-                    ENABLE_CAN_BRIDGE && getheightSensorMode() && this->heightSensorFault &&
+                    ENABLE_CAN_BRIDGE && getheightSensorMode() && this->heightSensorFault.load() &&
                     src != (uint8_t)GoalSource::User;
                 if (!faultBlocksAuto &&
-                    (!wasCancelled || src == (uint8_t)GoalSource::User || src == (uint8_t)GoalSource::Protective))
+                    (!wasCancelled || src == (uint8_t)GoalSource::User || src == (uint8_t)GoalSource::Protective ||
+                     src == (uint8_t)GoalSource::RiseOnStart))
                 {
                     auto cb = std::move(this->pendingOnComplete);
                     this->pendingGoalValid = false;

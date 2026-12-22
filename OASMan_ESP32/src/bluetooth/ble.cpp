@@ -3,6 +3,7 @@
 #include <CanBridgeProtocol.h>
 #include "../vehicleSignals.h"
 #include "../heightHold.h"
+#include "../components/profile_index.h"
 
 #define ble2_new
 #ifdef ble2_new
@@ -294,7 +295,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
     {
         if (buffer_size == 0 || buffer_size > BTOAS_PACKET_SIZE)
         {
-            return 0;
+            return buffer_size == 0 ? 0 : ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
 
         // BTOas binary packets are fixed 104 bytes. Reject short writes EXCEPT the two legacy
@@ -310,7 +311,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                              rxRestPacket.cmd != BTOasIdentifier::UPDATESTATUSREQUEST)))
         {
             log_i("REST write rejected: short length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
-            return 0;
+            return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
         if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
             rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
@@ -678,6 +679,8 @@ void ble_notify()
             ConfigValuesPacket cfgPkt = buildCurrentConfigValuesPacket();
             for (hci_con_handle_t handle : authedClients)
             {
+                if (isCanBridge(handle))
+                    continue; // bridge role is auth + CANREPORT only; no config traffic
                 packetMover::sendRestPacket(&cfgPkt, handle);
             }
         }
@@ -767,8 +770,14 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         loadProfileAirUp(((AirupQuickPacket *)packet)->getProfileIndex());
         break;
     case BTOasIdentifier::BASEPROFILE:
-        setbaseProfile(((BaseProfilePacket *)packet)->getProfileIndex());
+    {
+        const int idx = ((BaseProfilePacket *)packet)->getProfileIndex();
+        if (profileIndexValid(idx, MAX_PROFILE_COUNT))
+            setbaseProfile((byte)idx);
+        else
+            Serial.printf("Rejected base profile index %i (must be 0..%u)\n", idx, (unsigned)(MAX_PROFILE_COUNT - 1));
         break;
+    }
     case BTOasIdentifier::DETECTPRESSURESENSORS:
         setlearnPressureSensors(true);
         setinternalReboot(true);
@@ -870,6 +879,8 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
             // if we changes values, update all the connected clients
             for (hci_con_handle_t handle : authedClients)
             {
+                if (isCanBridge(handle))
+                    continue; // bridge role is auth + CANREPORT only; no config traffic
                 packetMover::sendRestPacket(&pkt, handle);
             }
         } else {
