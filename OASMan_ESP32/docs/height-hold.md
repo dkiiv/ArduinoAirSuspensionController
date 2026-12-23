@@ -173,7 +173,9 @@ is paused while caution is active.
 - **Preset changes apply while driving** immediately (bypasses the 8 s drive settle window and the
   cooldown; goals = new preset; the explicit `loadProfileAirUp` goals also run).
 - First 8 s after starting to drive are not corrected (pull-away / leaving a twist spot).
-- Coming to a stop: no corrections while stopping; after 2.5 s below 0.2 m/s the controller parks and
+- Coming to a stop: no corrections while stopping, including while speed is in the 0.2–0.5 m/s
+  hysteresis band (the stop-pause persists until parked or speed rises above 0.5 m/s); after 2.5 s
+  continuously below 0.2 m/s the controller parks and
   re-measures twist. If the CAN speed signal is lost while driving, the controller enters CAUTION
   (fill-only, never auto vent) rather than guessing "parked".
 
@@ -265,7 +267,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   Protective min-ride fill or explicit User goal: it cancels non-protective height-hold automatic work,
   waits while any wheel routine is active, and keeps the request pending/retries every 1.5 s until every
   wheel's goal is issued or already at target (per-wheel refusals like a latched sensor fault keep it
-  pending). Any explicit user preset/air-out load clears the pending rise-on-start request. With
+  pending). Any valid explicit user preset/air-out load clears the pending rise-on-start request (a
+  malformed preset index is ignored). With
   `ENABLE_CAN_BRIDGE 0` it loads the preset immediately at boot like upstream `main`.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
   caution.
@@ -279,7 +282,7 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **87/87** height-hold checks over 22
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **91/91** height-hold checks over 23
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks and **8/8** profile-index bounds checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
@@ -292,7 +295,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   keeps latch, frozen/older/wrapped seq, older-seq-within-1s snapshot immunity, sample-age budget,
   reconnect seq reset, caution rules) via a small host Arduino stub; 12/12 in-use decision checks
   (bridgeless phone, bridge gear/speed, ACC wire, motion latch, awake=0 asleep overriding phone/ACC);
-  twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s; stop-timer hysteresis reset.
+  twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s; stop-timer and stop-pause
+  hysteresis.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
   `ENABLE_CAN_BRIDGE 1`; `0` disables the bridge/height-hold paths and uses the legacy control paths).
 

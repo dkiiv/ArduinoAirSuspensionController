@@ -155,6 +155,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         stable_ = false;
         stableSince_ = 0;
         haveRef_ = false; // references are not trustworthy across a CAN gap
+        stopSince_ = 0;   // require a fresh continuous <0.2 m/s stop after speed/CAN evidence returns
+        stopping_ = false;
         if (needAdoptTwist_)
             adoptSince_ = in.nowMs; // don't adopt twist while speed/CAN evidence is missing
         if (in.anyActive)
@@ -325,6 +327,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             {
                 driving_ = true;
                 driveSince_ = in.nowMs;
+                stopping_ = false;
                 twistValid_ = false;
                 twistW_ = 0.0f;
                 needAdoptTwist_ = false;
@@ -333,16 +336,19 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
                 stableSince_ = 0;
             }
             stopSince_ = 0;
+            stopping_ = false;
         }
         else if (in.speedMs < HH_SPEED_STOP_MS)
         {
             if (driving_)
             {
+                stopping_ = true; // pause driving corrections while coming to a stop
                 if (!stopSince_)
                     stopSince_ = in.nowMs;
                 if (in.nowMs - stopSince_ >= HH_STOP_SETTLE_MS)
                 {
                     driving_ = false;
+                    stopping_ = false;
                     stopSince_ = 0;
                     needAdoptTwist_ = true;
                     adoptSince_ = in.nowMs;
@@ -356,6 +362,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         {
             // Speed is in the 0.2..0.5 m/s hysteresis band (not stopped, not driving): the stop
             // timer needs a continuous < 0.2 m/s window, so clear it instead of letting old stops add up.
+            // stopping_ stays set if we were already coming to a stop, so driving corrections remain
+            // paused until the car actually parks or accelerates past the drive threshold again.
             stopSince_ = 0;
         }
     }
@@ -509,7 +517,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     {
         if (!presetBypass && in.nowMs - driveSince_ < HH_DRIVE_SETTLE_MS)
             return;
-        if (!presetBypass && stopSince_ != 0)
+        if (!presetBypass && stopping_)
             return; // coming to a stop: wait for parked + twist measurement instead of holding
         const float db = presetBypass ? HH_DEADBAND_PRESET : HH_DEADBAND_DRIVE;
         bool any = false;

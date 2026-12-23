@@ -2,6 +2,7 @@
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
 #include <atomic>
+#include <mutex>
 #include "heightHold.h"
 #include "components/in_use_logic.h"
 #include "components/profile_index.h"
@@ -304,6 +305,9 @@ std::atomic<bool> activeProfileCommanded{false};
 static std::atomic<bool> s_riseOnStartPending{false};
 static uint32_t s_riseSinceMs = 0;
 static std::atomic<uint32_t> s_userPresetEpoch{0};
+// Serializes explicit vs rise-on-start preset loads across BLE/RF/controller/main tasks so an
+// explicit user preset can never be overwritten by a concurrent rise-on-start activeProfile store.
+static std::mutex s_presetLoadMx;
 byte getActiveProfileIndex()
 {
     // Before any preset command, height hold targets the configured base profile rather than
@@ -316,6 +320,7 @@ byte getActiveProfileIndex()
 
 static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
 {
+    std::lock_guard<std::mutex> lk(s_presetLoadMx);
     if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
     {
         return false;

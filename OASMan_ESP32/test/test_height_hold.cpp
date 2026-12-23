@@ -800,6 +800,32 @@ static void test_stop_timer_hysteresis(void)
     check(!s.logic.driving(), "2.5 s continuous <0.2 parks");
 }
 
+static void test_stop_pause_hysteresis(void)
+{
+    printf("driving corrections stay paused while stopping through the 0.2-0.5 band\n");
+    Sim p;
+    p.in.speedMs = 2.0f;
+    p.run(10);
+    p.in.height[0] = 90.0f;
+    bool got = false;
+    for (int i = 0; i < 40 && !got; i++)
+    {
+        p.tick();
+        if (p.last.want[0])
+            got = true;
+    }
+    check(got, "high corner corrected while driving");
+    p.in.speedMs = 0.1f;
+    p.run(5); // 1.0 s stopping (<0.2)
+    check(!p.last.want[0], "no correction while stopping (<0.2)");
+    p.in.speedMs = 0.3f;
+    p.run(12); // 2.4 s in hysteresis band; stop timer reset but pause persists
+    check(!p.last.want[0], "no correction in hysteresis stop band");
+    p.in.speedMs = 2.0f;
+    p.tick();
+    check(p.last.want[0], "correction resumes above drive threshold");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -833,6 +859,7 @@ int main(void)
     test_min_ride_during_activity();
     test_twist_off_on_and_creep();
     test_stop_timer_hysteresis();
+    test_stop_pause_hysteresis();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

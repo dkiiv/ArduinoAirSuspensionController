@@ -52,9 +52,9 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
 
 - The bridge authenticates on the manifold's REST characteristic like the phone app (AUTHPACKET, same
   passkey) and sets byte `args[8] = 1` (role = CAN bridge; every existing client sends 0 there) plus a
-  dedicated 32-bit bridge auth key in `args[9..12]` (LE; default `0x4F41534D`, override on the manifold
-  build with `-DCAN_BRIDGE_AUTH_KEY=0x...` and in the bridge `profile.cfg` with `bridge_key=0x...`; the
-  DualCAN firmware has no `CAN_BRIDGE_AUTH_KEY` build flag, its key comes from `profile.cfg`). Only one bridge
+  dedicated 32-bit bridge auth key in `args[9..12]` (LE; default `0x4F41534D`, override with
+  `-DCAN_BRIDGE_AUTH_KEY=0x...` on either build — on DualCAN the macro is the default/fallback when
+  `profile.cfg` omits `bridge_key=` — or set `bridge_key=0x...` in the bridge `profile.cfg`). Only one bridge
   client is accepted; a second bridge-role or UI client self-asserting the role without the key is
   rejected. This keeps the bridge role separate from the UI passkey (a UI client cannot become the bridge
   just by setting the role byte).
@@ -194,7 +194,7 @@ log on the bridge side and the on-car validation checklist.
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 87/87 height-hold checks over 22 scenarios + 22/22 valve-response
+- `OASMan_ESP32/test/run_tests.sh`: 91/91 height-hold checks over 23 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
   bounds checks; see
   `docs/height-hold.md` and `docs/can-bridge.md`.

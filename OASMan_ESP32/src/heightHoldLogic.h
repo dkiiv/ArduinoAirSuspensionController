@@ -132,6 +132,7 @@ private:
     bool driving_ = false;
     uint32_t driveSince_ = 0;
     uint32_t stopSince_ = 0;
+    bool stopping_ = false; // dipped below stop speed while driving; pause hold until >0.5 or parked
     bool wasInUse_ = false;
 
     // filtered heights

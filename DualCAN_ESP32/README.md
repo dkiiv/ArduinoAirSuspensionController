@@ -177,7 +177,8 @@ The manifold's existing GATT server is used; no new GATT service.
    passkey was changed in the manifold app/NVS, build the bridge with `-D CAN_BRIDGE_PASSKEY=<value>`), a
    role byte `args[8] = 1` (CAN bridge), and the 32-bit bridge auth key `args[9..12]` LE (default
    `0x4F41534D` = `CAN_BRIDGE_DEFAULT_KEY`, override per vehicle with `-D CAN_BRIDGE_AUTH_KEY=0x...` on
-   the manifold build and `bridge_key=` here). The manifold requires that key for the bridge role (a UI
+   either build and/or `bridge_key=` here; the profile value wins on DualCAN and the macro is the
+   fallback when `bridge_key=` is absent). The manifold requires that key for the bridge role (a UI
    client that sets the role byte without it is rejected), accepts only one bridge, and records the
    connection as the CAN bridge: it is **excluded from `getBLEConnectedClientCount()`** (not a phone/UI
    client) and its vehicle state drives `isVehicleOn()` (vehicle-on) instead of the phone connection.
@@ -214,7 +215,7 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-90 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+91 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -278,5 +279,5 @@ decoded values every 10 s. On the board:
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
 | `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 90 host checks (real opendbc DBC + generic + edge fixtures) |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 91 host checks (real opendbc DBC + generic + edge fixtures) |
 | `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |
