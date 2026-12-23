@@ -41,26 +41,31 @@ bool vehicleSignalsBridgeConnected()
     return c;
 }
 
-void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
+bool vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
 {
+    bool accepted = false;
     portENTER_CRITICAL(&vsMux);
     const bool seqAdvanced = !s_haveSeq || ((int32_t)(r.seq - s_lastSeq) > 0);
     const bool sourceFresh = (uint32_t)r.sample_age_ms <= CAN_BRIDGE_REPORT_STALE_MS;
     if (seqAdvanced)
     {
+        // Only an advancing sequence may replace the live snapshot/timestamp. Older or frozen
+        // repeats must not feed vehicleSignalsGet()/CanCaution() with stale values inside the 1 s
+        // advance window.
         s_lastSeq = r.seq;
         s_lastSeqChangeMs = nowMs;
         s_haveSeq = true;
+        s_report = r;
+        s_reportAt = nowMs;
+        s_haveReport = true;
+        s_everReport = true;
     }
-    s_report = r;
-    s_reportAt = nowMs;
-    s_haveReport = true;
-    s_everReport = true;
     // Only a report with an advancing sequence AND a fresh source sample updates healthy history
-    // and motion state. A frozen/repeated packet must not keep the 60 s grace alive or clear the
-    // motion latch.
+    // and motion state. A frozen/repeated/older packet must not keep the 60 s grace alive or clear
+    // the motion latch.
     if (seqAdvanced && sourceFresh)
     {
+        accepted = true;
         s_lastFreshMs = nowMs;
         const bool awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
         const bool speedValid = (r.flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
@@ -85,6 +90,7 @@ void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
         }
     }
     portEXIT_CRITICAL(&vsMux);
+    return accepted;
 }
 
 void vehicleSignalsOnBridgeDisconnect(uint32_t nowMs)

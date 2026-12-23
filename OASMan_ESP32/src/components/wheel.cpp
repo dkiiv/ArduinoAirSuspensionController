@@ -373,22 +373,7 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
                     return true;
                 }
                 if (source == GoalSource::RiseOnStart)
-                {
-                    if (cur == (uint8_t)GoalSource::User)
-                        return false; // never preempt an explicit user command
-                    if (this->pendingGoalValid && this->pendingSource == (uint8_t)GoalSource::User)
-                        return false; // keep a queued explicit user goal ahead of rise-on-start
-                    // Rise-on-start preempts automatic work (including an active Protective fill):
-                    // cancel the routine and queue the preset load for immediately after it exits.
-                    this->pendingGoal = newPressure;
-                    this->pendingOnlyAirUp = onlyAirUp;
-                    this->pendingSource = (uint8_t)GoalSource::RiseOnStart;
-                    this->pendingTwistAdjusted = twist;
-                    this->pendingOnComplete = std::move(onComplete);
-                    this->pendingGoalValid = true;
-                    this->cancelGoalRequested.store(true);
-                    return true;
-                }
+                    return false; // routine still running: caller retries; never preempt Protective/User
                 return true; // automatic: already a goal routine running, request is a no-op (not a failure)
             }
             this->pendingGoalValid = false;
@@ -993,8 +978,7 @@ void Wheel::goalRoutine() {
                     ENABLE_CAN_BRIDGE && getheightSensorMode() && this->heightSensorFault.load() &&
                     src != (uint8_t)GoalSource::User;
                 if (!faultBlocksAuto &&
-                    (!wasCancelled || src == (uint8_t)GoalSource::User || src == (uint8_t)GoalSource::Protective ||
-                     src == (uint8_t)GoalSource::RiseOnStart))
+                    (!wasCancelled || src == (uint8_t)GoalSource::User || src == (uint8_t)GoalSource::Protective))
                 {
                     auto cb = std::move(this->pendingOnComplete);
                     this->pendingGoalValid = false;

@@ -311,11 +311,21 @@ byte getActiveProfileIndex()
     return (byte)profileIndexSanitized(raw, MAX_PROFILE_COUNT, RIDE_HEIGHT_PRESET_NUMBER);
 }
 
-static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
+static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
 {
     if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
     {
-        return;
+        return false;
+    }
+    if (autoSource)
+    {
+        // Rise-on-start must not preempt Protective min-ride fills or explicit User goals. Cancel
+        // non-protective height-hold automatic work and wait until all wheel routines are idle;
+        // the caller retries when false is returned.
+        if (heightHoldEnabled())
+            heightHoldCancelAutoGoals(true);
+        if (isAnyWheelActive())
+            return false;
     }
     // Air-out (shutdown / e-brake double-lock) loads the lowest profile as a one-off command; it
     // must NOT become the active height-hold ride preset (profile 0 is the air-out preset). Only an
@@ -331,14 +341,13 @@ static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
                     p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]};
     // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
     // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
-    // Air-out goals are absolute zeros/levels, never twist-adjusted.
+    // Air-out goals are absolute zeros/levels, never twist-adjusted; rise-on-start goals are the
+    // flat preset (no twist offsets).
     bool twistAdjusted = false;
     if (getheightSensorMode() && heightHoldEnabled())
     {
-        if (airOut || !autoSource)
+        if (!autoSource)
             heightHoldCancelAutoGoals(false); // user preset / air-out preempts automatic work
-        else
-            heightHoldCancelAutoGoals(true); // rise-on-start supersedes hold goals, keeps protective fills
         if (!airOut && !autoSource)
             twistAdjusted = heightHoldAdjustPresetGoals(goals);
     }
@@ -346,16 +355,17 @@ static void loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
     initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
     initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
     initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
+    return true;
 }
 
 void loadProfileAirUp(int profileIndex)
 {
-    loadProfileAirUpInternal(profileIndex, false, false);
+    (void)loadProfileAirUpInternal(profileIndex, false, false);
 }
 
-void loadProfileAirUpAuto(int profileIndex)
+bool loadProfileAirUpAuto(int profileIndex)
 {
-    loadProfileAirUpInternal(profileIndex, true, false);
+    return loadProfileAirUpInternal(profileIndex, true, false);
 }
 
 // Internal air-out command (airOutWithSafetyCheck / e-brake double-lock): use profile 0's goals but
@@ -481,8 +491,8 @@ void accessoryWireLoop()
         bool vehicleOnSource;
         if (vehicleSignalsBridgeConnected() && !vehicleSignalsCanCaution())
             vehicleOnSource = vehicleSignalsAwake();
-        else if (vehicleSignalsBridgeConnected() || vehicleSignalsBridgeSeenRecently(60000))
-            vehicleOnSource = true; // bridge link lost/stale: side of caution, don't treat it as vehicle-off
+        else if (vehicleSignalsBridgeSeenRecently(60000))
+            vehicleOnSource = true; // link lost/stale: side of caution for 60 s after the last FRESH report
         else
             vehicleOnSource = getBLEConnectedClientCount() > 0;
         sampleReading(vehicleOn, vehicleOnSource, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
@@ -583,8 +593,10 @@ void riseOnStartLoop()
         s_riseSinceMs = millis() ? millis() : 1;
     if (millis() - s_riseSinceMs >= 1500)
     {
-        s_riseOnStartPending = false;
-        loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER);
+        if (loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER))
+            s_riseOnStartPending = false;
+        else
+            s_riseSinceMs = millis() ? millis() : 1; // delayed by an active routine (e.g. Protective): retry
     }
 #endif
 }

@@ -31,7 +31,10 @@ struct VehicleSignals
 // ---- BLE side (ble.cpp)
 void vehicleSignalsSetBridgeConnected(bool connected);
 bool vehicleSignalsBridgeConnected();
-void vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs);
+// Feed one CANREPORT from the bridge. Returns true only when the report advanced the sequence and
+// its oldest source sample was fresh (i.e. it updated healthy history/state). Non-advancing/older
+// reports are ignored completely and do not overwrite the cached snapshot or refresh liveness.
+bool vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs);
 void vehicleSignalsOnBridgeDisconnect(uint32_t nowMs);
 
 // ---- Any task

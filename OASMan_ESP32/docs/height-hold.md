@@ -245,9 +245,9 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   goals are cancelled so twist adoption/reissue can run. Min-ride is evaluated before any activity/grace
   return so a floor crossing is requested immediately even while another wheel is active.
 - `isVehicleInUse()`: phone app connected, or bridge gear≠P / speed > 0.2 m/s (fresh awake bridge report),
-  or ACC wire (accessory-wire builds), or the motion-unresolved latch; a fresh bridge report with
-  `awake=0` returns false (car asleep) even with phone/ACC. BT-only and no-ACC (v2) builds do not get an
-  always-true wire fallback.
+  or ACC wire (accessory-wire builds), or the motion-unresolved latch; once that latch is clear, a fresh
+  bridge report with `awake=0` returns false (car asleep) even with phone/ACC. BT-only and no-ACC (v2)
+  builds do not get an always-true wire fallback.
 - `loadProfileAirUp()`: cancels an automatic hold goal, records the active profile (before any preset
   command height hold targets the configured **base profile**, not implicitly profile 0), and applies
   the accepted twist to height-mode goals. `loadProfileAirUpAuto()` is the cancellable automatic variant.
@@ -255,13 +255,17 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 - Cold-boot `riseOnStart` (only when `ENABLE_CAN_BRIDGE 1`) is deferred (`requestRiseOnStart()` /
   `riseOnStartLoop()`): it loads the preset automatically (`loadProfileAirUpAuto`) only after 1.5 s of
   stable vehicle-in-use with **fresh valid bridge speed evidence** and no CAN caution, so it cannot air
-  down while OFF or on missing/untrusted data and **requires the CAN bridge**. With `ENABLE_CAN_BRIDGE 0`
-  it loads the preset immediately at boot like upstream `main`.
+  down while OFF or on missing/untrusted data and **requires the CAN bridge**. It never preempts a
+  Protective min-ride fill or explicit User goal: it cancels non-protective height-hold automatic work,
+  waits while any wheel routine is active, and keeps the request pending/retries every 1.5 s until the
+  goals are actually issued. With `ENABLE_CAN_BRIDGE 0` it loads the preset immediately at boot like
+  upstream `main`.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
   caution.
 - `Compressor`: automatic compressor requires `isVehicleOn() && isVehicleInUse()`; `isVehicleOn()` is
   false until the first debounced ACC/vehicle-on sample (no boot-window compressor start). Six-valve
-  builds pause the compressor before an exhaust move.
+  builds pause the compressor before an exhaust move (only when `ENABLE_CAN_BRIDGE 1`; flag 0 uses the
+  legacy path).
 - `RF presets`: gated on `isVehicleInUse()` (no RF actuation while OFF).
 - `task_heightHold` (`tasks.cpp`): calls `heightHoldLoop()` every 200 ms; `s_logic` is mutex-protected
   (`heightHoldSetup()` creates the mutex before tasks start).
@@ -269,7 +273,7 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 ## Bench verification
 
 - `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **83/83** height-hold checks over 21
-  scenarios, **22/22** valve-guard checks, **25/25** `vehicleSignals` checks, **12/12** in-use
+  scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks and **8/8** profile-index bounds checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
@@ -277,11 +281,11 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   no-speed-is-caution (fill-only bridgeless, never vent); twist edge cases (single-corner drop rejected,
   below-min re-adopts twist); OFF load-then-leak; disable/re-enable cleanup; min-ride during activity
   (normal + caution); disabled; valve guard timing/direction/fine accumulated-open-time/undo-fault
-  rules/32-bit wrap; 25/25 vehicleSignals checks (motion-latch set/clear, sleep clear, disconnect
-  keeps latch, frozen/older/wrapped seq, reconnect seq reset, caution rules) via a small host Arduino
-  stub; 12/12 in-use decision checks (bridgeless phone, bridge gear/speed, ACC wire, motion latch,
-  awake=0 asleep overriding phone/ACC); twist reset across OFF→ON and no adoption while creeping
-  0.2–0.5 m/s.
+  rules/32-bit wrap; 30/30 vehicleSignals checks (motion-latch set/clear, sleep clear, disconnect
+  keeps latch, frozen/older/wrapped seq, older-seq-within-1s snapshot immunity, sample-age budget,
+  reconnect seq reset, caution rules) via a small host Arduino stub; 12/12 in-use decision checks
+  (bridgeless phone, bridge gear/speed, ACC wire, motion latch, awake=0 asleep overriding phone/ACC);
+  twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
   `ENABLE_CAN_BRIDGE 1`; `0` disables the bridge/height-hold paths and uses the legacy control paths).
 

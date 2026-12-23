@@ -131,6 +131,30 @@ int main(void)
     check(!vehicleSignalsMotionUnresolved() && !vehicleSignalsCanCaution(),
           "wrapped seq is accepted as advancing (parked report clears latch)");
 
+    // Older seq inside the 1 s advance window must not overwrite the live snapshot or clear caution.
+    vehicleSignalsOnBridgeDisconnect(g_ms);
+    vehicleSignalsSetBridgeConnected(true);
+    g_ms = 160000;
+    vehicleSignalsOnReport(make_report(300, true, false, 0, false, CAN_GEAR_UNKNOWN), g_ms); // speed invalid
+    g_ms = 160100;
+    vehicleSignalsOnReport(make_report(299, true, true, 1000, true, CAN_GEAR_D), g_ms); // older, valid speed
+    VehicleSignals o;
+    memset(&o, 0, sizeof(o));
+    check(vehicleSignalsGet(o) && !o.speedValid, "older seq within 1 s does not overwrite snapshot");
+    check(vehicleSignalsCanCaution(), "older seq within 1 s does not clear caution");
+
+    // End-to-end sample_age_ms budget.
+    vehicleSignalsOnBridgeDisconnect(g_ms);
+    vehicleSignalsSetBridgeConnected(true);
+    g_ms = 170000;
+    const bool accepted = vehicleSignalsOnReport(make_report(400, true, true, 100, true, CAN_GEAR_P, 900), g_ms);
+    check(accepted && vehicleSignalsGet(o) && o.sampleAgeMs == 900, "sample_age 900 within budget accepted");
+    g_ms = 170200;
+    check(!vehicleSignalsGet(o) && vehicleSignalsCanCaution(), "end-to-end age >1 s rejected");
+    g_ms = 170300;
+    vehicleSignalsOnReport(make_report(401, true, true, 100, true, CAN_GEAR_P, 1200), g_ms);
+    check(!vehicleSignalsGet(o) && vehicleSignalsCanCaution(), "sample_age >1 s rejected");
+
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

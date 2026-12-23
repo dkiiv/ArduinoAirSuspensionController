@@ -340,7 +340,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                     }
                     const uint32_t configuredBridgeKey = (uint32_t)CAN_BRIDGE_AUTH_KEY;
                     const bool bridgeKeyProvisioned =
-                        CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING || configuredBridgeKey != (uint32_t)CAN_BRIDGE_DEFAULT_KEY;
+                        CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING ||
+                        (configuredBridgeKey != (uint32_t)CAN_BRIDGE_DEFAULT_KEY && configuredBridgeKey != 0);
                     bool anotherBridgeConnected = false;
                     for (hci_con_handle_t h : canBridgeClients)
                     {
@@ -743,7 +744,6 @@ void ble_notify()
 
 void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
 {
-    notifyKeepAlive();
     // Least-privilege bridge role: an authenticated CAN bridge may send ONLY CANREPORT (auth is
     // handled by the write callback). Ignore every UI/actuation/config/valve command from it.
     if (isCanBridge(con_handle) && packet->cmd != BTOasIdentifier::CANREPORT)
@@ -752,6 +752,11 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
                       (unsigned)packet->cmd, con_handle);
         return;
     }
+    // UI commands keep the device alive here. Bridge CANREPORT never refreshes the shutdown timer;
+    // stale/frozen bridge traffic must not hold the device on, and vehicle-on/awake is handled by
+    // vehicleSignals/accessoryWireLoop instead.
+    if (!isCanBridge(con_handle))
+        notifyKeepAlive();
     switch (packet->cmd)
     {
     case BTOasIdentifier::IDLE:
@@ -760,10 +765,21 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         break;
     case BTOasIdentifier::MESSAGE: // ignore from server
         break;
-    case BTOasIdentifier::SAVECURRENTPRESSURESTOPROFILE: // add if (profileIndex > MAX_PROFILE_COUNT)
+    case BTOasIdentifier::SAVECURRENTPRESSURESTOPROFILE:
+    {
+        const int idx = ((SaveCurrentPressuresToProfilePacket *)packet)->getProfileIndex();
+        if (!profileIndexValid(idx, MAX_PROFILE_COUNT))
+        {
+            Serial.printf("Rejected save profile index %i (must be 0..%u)\n", idx, (unsigned)(MAX_PROFILE_COUNT - 1));
+            break;
+        }
         Serial.println("Calling Save Current Pressures To Profile!");
-        savePressuresToProfile(((SaveCurrentPressuresToProfilePacket *)packet)->getProfileIndex(), getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(), getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue());
+        savePressuresToProfile((byte)idx, getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(),
+                               getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(),
+                               getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(),
+                               getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue());
         break;
+    }
     case BTOasIdentifier::AIRUPQUICK:
         // load profile then air up. This is the main method for air up on the controller
         Serial.println("Calling air up quick!");
