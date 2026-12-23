@@ -11,6 +11,7 @@ static can_bridge_report_t s_report = {};
 // Liveness / history for the freshness and side-of-caution decisions.
 static bool s_everConnected = false;
 static bool s_everReport = false;
+static bool s_everFreshReport = false; // at least one advancing + fresh-source report has arrived
 static uint32_t s_lastFreshMs = 0;   // when the last valid CANREPORT arrived
 static uint32_t s_connectedAtMs = 0; // when the bridge last authenticated
 static bool s_haveSeq = false;
@@ -66,6 +67,7 @@ bool vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
     if (seqAdvanced && sourceFresh)
     {
         accepted = true;
+        s_everFreshReport = true;
         s_lastFreshMs = nowMs;
         const bool awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
         const bool speedValid = (r.flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
@@ -196,12 +198,15 @@ bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs)
 {
     portENTER_CRITICAL(&vsMux);
     const bool everSeen = s_everReport || s_everConnected;
-    const bool haveReport = s_everReport;
+    const bool everFresh = s_everFreshReport;
     const uint32_t lastFresh = s_lastFreshMs;
     const uint32_t connectedAt = s_connectedAtMs;
     portEXIT_CRITICAL(&vsMux);
     if (!everSeen)
         return false;
-    const uint32_t ref = haveReport ? lastFresh : connectedAt;
+    // "Seen" is measured from the last accepted (advancing + fresh-source) report; before any such
+    // report exists, from authentication time. A bridge that only sent stale-source reports stays
+    // bounded by its connect time instead of looking fresh from boot (lastFresh=0).
+    const uint32_t ref = everFresh ? lastFresh : connectedAt;
     return (uint32_t)(millis() - ref) <= withinMs;
 }

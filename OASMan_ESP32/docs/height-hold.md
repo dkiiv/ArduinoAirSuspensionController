@@ -97,10 +97,10 @@ last reported driving / not in P and then the link drops or CAN goes all-zero, t
 vehicle **in use** (no phone/ACC needed) so height hold stays in CAUTION with fill-only/min-ride protection
 instead of selecting OFF. The latch clears on a fresh awake parked report (speed ≤0.2 m/s, gear P), or
 when a fresh report with `awake=0` arrives at least `CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS` (30 s) after the
-last awake report (the car has shut down / gone to sleep). A fresh bridge report with `awake=0` also makes
-`isVehicleInUse()` false even with a connected phone app or ACC wire, so height hold reaches OFF with no
-automatic valve activity (explicit user goals still work). A bridge disconnect does not clear the latch
-(link loss stays conservative).
+last awake report (the car has shut down / gone to sleep). Once the motion-unresolved latch is clear, a
+fresh bridge report with `awake=0` also makes `isVehicleInUse()` false even with a connected phone app or
+ACC wire, so height hold reaches OFF with no automatic valve activity (explicit user goals still work). A
+bridge disconnect does not clear the latch (link loss stays conservative).
 
 CAN freshness rules behind this (see `docs/can-bridge.md`): bridge-side per-signal 1 s staleness, 10 Hz
 CANREPORT with an advancing seq, manifold rejects reports older than 1 s or with a frozen seq, and only
@@ -257,9 +257,10 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   stable vehicle-in-use with **fresh valid bridge speed evidence** and no CAN caution, so it cannot air
   down while OFF or on missing/untrusted data and **requires the CAN bridge**. It never preempts a
   Protective min-ride fill or explicit User goal: it cancels non-protective height-hold automatic work,
-  waits while any wheel routine is active, and keeps the request pending/retries every 1.5 s until the
-  goals are actually issued. With `ENABLE_CAN_BRIDGE 0` it loads the preset immediately at boot like
-  upstream `main`.
+  waits while any wheel routine is active, and keeps the request pending/retries every 1.5 s until every
+  wheel's goal is issued or already at target (per-wheel refusals like a latched sensor fault keep it
+  pending). Any explicit user preset/air-out load clears the pending rise-on-start request. With
+  `ENABLE_CAN_BRIDGE 0` it loads the preset immediately at boot like upstream `main`.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
   caution.
 - `Compressor`: automatic compressor requires `isVehicleOn() && isVehicleInUse()`; `isVehicleOn()` is

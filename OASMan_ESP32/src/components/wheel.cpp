@@ -381,6 +381,10 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
             return true;
         }
     }
+    // Rise-on-start counts "already at the requested value" as success so the deferred request can
+    // complete; other callers keep the upstream false (= no goal needed/failed) semantics.
+    if (source == GoalSource::RiseOnStart && abs(pressureDif) <= getMinValveOpenPSI())
+        return true;
     return false;
 }
 

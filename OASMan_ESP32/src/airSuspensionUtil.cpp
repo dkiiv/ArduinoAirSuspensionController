@@ -265,15 +265,17 @@ bool isAnyWheelActive()
 }
 
 // function renamed to 'bag stretch'
-static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource, bool twistAdjusted)
+// Returns true if the wheel accepted the goal OR was already at the requested value (no motion
+// needed). Returns false when the wheel refused it (target out of range, height-sensor fault, an
+// automatic routine is running, or pressure mode cannot fill because the tank is lower than the bag).
+static bool initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource, bool twistAdjusted)
 {
     Wheel *w = getWheel(wheelNum);
     if (twistAdjusted)
     {
         // Parked twist-adjusted explicit preset: tagged so a parked->driving transition cancels it
         // and the flat driving target can take over.
-        w->initPressureGoalTwisted(goal);
-        return;
+        return w->initPressureGoalTwisted(goal);
     }
     int belowP = getAirUpBagStretchTriggerBelowPressure();
     int unroll = getAirUpBagStretchPressure();
@@ -286,21 +288,21 @@ static void initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource
         goal > w->getSelectedInputValue() && // only run if we are airing up
         w->getSelectedInputValue() < belowP) // only run if the current pressure is below the AirUpBagStretchTriggerBelowPressure
     {
-        w->initPressureGoal(goal + unroll, true, [w, goal]()
-                            { w->initPressureGoal(goal); }); //this could technically be initPressureGoalWithStretch (recursive) but with a chance of an infinite loop, so we will go straight to initPressureGoal for now unless we want to add more functionality and failsafe checks to initPressureGoalWithStretch in the future
+        return w->initPressureGoal(goal + unroll, true, [w, goal]()
+                                   { w->initPressureGoal(goal); }); //this could technically be initPressureGoalWithStretch (recursive) but with a chance of an infinite loop, so we will go straight to initPressureGoal for now unless we want to add more functionality and failsafe checks to initPressureGoalWithStretch in the future
     }
     else if (autoSource)
     {
-        w->initPressureGoalRise(goal);
+        return w->initPressureGoalRise(goal);
     }
-    else
-    {
-        w->initPressureGoal(goal);
-    }
+    return w->initPressureGoal(goal);
 }
 
 std::atomic<uint8_t> activeProfileIndex{0};
 std::atomic<bool> activeProfileCommanded{false};
+// Deferred rise-on-start request state (kept early so explicit user commands can cancel it).
+static bool s_riseOnStartPending = false;
+static uint32_t s_riseSinceMs = 0;
 byte getActiveProfileIndex()
 {
     // Before any preset command, height hold targets the configured base profile rather than
@@ -351,15 +353,18 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
         if (!airOut && !autoSource)
             twistAdjusted = heightHoldAdjustPresetGoals(goals);
     }
-    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
-    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
-    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
-    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
-    return true;
+    bool allIssued = true;
+    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
+    return allIssued;
 }
 
 void loadProfileAirUp(int profileIndex)
 {
+    // Explicit user preset supersedes any pending cold-boot rise-on-start request.
+    s_riseOnStartPending = false;
     (void)loadProfileAirUpInternal(profileIndex, false, false);
 }
 
@@ -372,7 +377,8 @@ bool loadProfileAirUpAuto(int profileIndex)
 // do not record it as the active ride profile and do not apply parked twist offsets.
 static void loadProfileAirOut()
 {
-    loadProfileAirUpInternal(0, false, true);
+    s_riseOnStartPending = false; // user air-out/ebrake supersedes a pending rise-on-start
+    (void)loadProfileAirUpInternal(0, false, true);
 }
 
 void airOutWithSafetyCheck()
@@ -565,8 +571,7 @@ void accessoryWireLoop()
 #pragma region rise_on_start
 // Cold-boot "rise on start" is deferred: wait for a stable, healthy vehicle-in-use (and no CAN
 // caution) before loading the preset, so it can never air down while the vehicle is off.
-static bool s_riseOnStartPending = false;
-static uint32_t s_riseSinceMs = 0;
+// (s_riseOnStartPending / s_riseSinceMs are defined above so explicit user loads can cancel them.)
 
 void requestRiseOnStart()
 {
@@ -596,7 +601,7 @@ void riseOnStartLoop()
         if (loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER))
             s_riseOnStartPending = false;
         else
-            s_riseSinceMs = millis() ? millis() : 1; // delayed by an active routine (e.g. Protective): retry
+            s_riseSinceMs = millis() ? millis() : 1; // delayed/refused by a wheel: keep pending and retry
     }
 #endif
 }
