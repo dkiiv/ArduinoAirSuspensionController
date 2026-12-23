@@ -9,8 +9,9 @@ them over the manifold's existing BLE GATT server. Read-only: the bridge never t
 define until this lands; this Tesla branch ships `1`). With `0` the bridge role/auth, bridge-aware
 vehicle-on/in-use gating (helpers remain compiled but are not called), height-hold controller/task and
 deferred rise-on-start are disabled and legacy maintain/sensorless/compressor/RF paths are used; shared
-safety/correctness fixes in this branch (REST write-length validation, BLE advertisement
-refresh/truncation, Wheel goal arbitration/cancellation infrastructure) remain active. The DualCAN board
+safety/correctness fixes in this branch (REST write-length validation, BLE advertisement refresh/truncation, profile-index
+read/save bounds, non-air-out active-profile split, Wheel goal arbitration/cancellation infrastructure)
+remain active. The DualCAN board
 firmware itself is always bridge firmware; build the manifold with the switch flipped for the integration.
 Height hold works **fill-only**
 without a bridge (CAUTION: never auto vent, min-ride + below-target air-up allowed); the bridge/speed
@@ -57,10 +58,11 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   client is accepted; a second bridge-role or UI client self-asserting the role without the key is
   rejected. This keeps the bridge role separate from the UI passkey (a UI client cannot become the bridge
   just by setting the role byte).
-- All binary REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); truncated/short writes are
-  rejected instead of being zero-padded and parsed as a full packet, **except** the two legacy string
-  commands the mobile app still sends as short raw writes (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, which
-  are zero-filled and length-checked) so the existing app keeps working. The bridge accepts only
+- All binary REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); truncated/short or zero-length
+  writes are rejected with ATT `INVALID_ATTRIBUTE_VALUE_LENGTH` instead of being zero-padded and parsed
+  as a full packet, **except** the two legacy string commands the mobile app still sends as short raw
+  writes (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, accepted at 4..103 bytes and zero-filled) so the
+  existing app keeps working. The bridge accepts only
   exact-104-byte auth notifications while in `BB_WAIT_AUTH`, with timeouts on every GATT/auth state,
   MTU < 107 rejected, and a 1 s write-callback watchdog that reconnects. Changing the BLE name via
   `BROADCASTNAME` now rebuilds/re-applies the advertisement immediately (so the bridge's exact-name scan
@@ -186,17 +188,17 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 90/90 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+- `DualCAN_ESP32/test/run_tests.sh`: 91/91 checks (DBC parser on the real opendbc Tesla DBC + synthetic
   non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
   scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 83/83 height-hold checks over 21 scenarios + 22/22 valve-response
+- `OASMan_ESP32/test/run_tests.sh`: 87/87 height-hold checks over 22 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
   bounds checks; see
   `docs/height-hold.md` and `docs/can-bridge.md`.
-- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~679 KB image) and `-t buildfs` creates the
+- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~681 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
   strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the
   car or a second ACKing ECU on the bench.

@@ -293,9 +293,9 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
 {
     if (att_handle == rest_characteristic_value_handle)
     {
-        if (buffer_size == 0 || buffer_size > BTOAS_PACKET_SIZE)
+        if (buffer_size > BTOAS_PACKET_SIZE || buffer_size == 0)
         {
-            return buffer_size == 0 ? 0 : ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
+            return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
 
         // BTOas binary packets are fixed 104 bytes. Reject short writes EXCEPT the two legacy
@@ -918,6 +918,13 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         break;
     case BTOasIdentifier::BROADCASTNAME:
         {
+            // getBroadcastName() treats args as a C string; a 104-byte packet full of non-NUL
+            // bytes would read past the struct. Require a NUL inside args first.
+            if (!memchr(packet->args, '\0', sizeof(packet->args)))
+            {
+                Serial.println("Rejected BLE broadcast name (no terminator)");
+                break;
+            }
             String requestedName = ((BroadcastNamePacket *)packet)->getBroadcastName();
 #if ENABLE_CAN_BRIDGE
             if (!can_bridge_ble_name_valid(requestedName.c_str()))

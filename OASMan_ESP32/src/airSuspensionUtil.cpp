@@ -301,8 +301,9 @@ static bool initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource
 std::atomic<uint8_t> activeProfileIndex{0};
 std::atomic<bool> activeProfileCommanded{false};
 // Deferred rise-on-start request state (kept early so explicit user commands can cancel it).
-static bool s_riseOnStartPending = false;
+static std::atomic<bool> s_riseOnStartPending{false};
 static uint32_t s_riseSinceMs = 0;
+static std::atomic<uint32_t> s_userPresetEpoch{0};
 byte getActiveProfileIndex()
 {
     // Before any preset command, height hold targets the configured base profile rather than
@@ -325,7 +326,7 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
         // non-protective height-hold automatic work and wait until all wheel routines are idle;
         // the caller retries when false is returned.
         if (heightHoldEnabled())
-            heightHoldCancelAutoGoals(true);
+            heightHoldCancelAutoGoals(true, false, true); // keep Protective + any already-issued Rise goals
         if (isAnyWheelActive())
             return false;
     }
@@ -363,8 +364,13 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
 
 void loadProfileAirUp(int profileIndex)
 {
-    // Explicit user preset supersedes any pending cold-boot rise-on-start request.
-    s_riseOnStartPending = false;
+    // Explicit user preset supersedes any pending cold-boot rise-on-start request. Only a valid
+    // index counts as an intervention (a malformed packet must not cancel pending rise).
+    if (profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
+    {
+        s_userPresetEpoch.fetch_add(1);
+        s_riseOnStartPending.store(false);
+    }
     (void)loadProfileAirUpInternal(profileIndex, false, false);
 }
 
@@ -377,7 +383,8 @@ bool loadProfileAirUpAuto(int profileIndex)
 // do not record it as the active ride profile and do not apply parked twist offsets.
 static void loadProfileAirOut()
 {
-    s_riseOnStartPending = false; // user air-out/ebrake supersedes a pending rise-on-start
+    s_userPresetEpoch.fetch_add(1);
+    s_riseOnStartPending.store(false); // user air-out/ebrake supersedes a pending rise-on-start
     (void)loadProfileAirUpInternal(0, false, true);
 }
 
@@ -575,14 +582,14 @@ void accessoryWireLoop()
 
 void requestRiseOnStart()
 {
-    s_riseOnStartPending = true;
+    s_riseOnStartPending.store(true);
     s_riseSinceMs = 0;
 }
 
 void riseOnStartLoop()
 {
 #if ENABLE_CAN_BRIDGE
-    if (!s_riseOnStartPending)
+    if (!s_riseOnStartPending.load())
         return;
     // Deferred automatic preset: requires stable vehicle-in-use, no CAN caution, AND fresh valid
     // speed evidence from the bridge (never load a bidirectional preset on untrusted/missing data).
@@ -598,8 +605,11 @@ void riseOnStartLoop()
         s_riseSinceMs = millis() ? millis() : 1;
     if (millis() - s_riseSinceMs >= 1500)
     {
+        const uint32_t epoch = s_userPresetEpoch.load();
         if (loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER))
-            s_riseOnStartPending = false;
+            s_riseOnStartPending.store(false);
+        else if (s_userPresetEpoch.load() != epoch)
+            s_riseOnStartPending.store(false); // explicit user preset intervened: user wins
         else
             s_riseSinceMs = millis() ? millis() : 1; // delayed/refused by a wheel: keep pending and retry
     }

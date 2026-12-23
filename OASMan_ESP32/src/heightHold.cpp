@@ -76,13 +76,13 @@ void heightHoldSetup()
     s_lastState = 0xFF;
 }
 
-void heightHoldCancelAutoGoals(bool keepProtective, bool keepAirUpOnly)
+void heightHoldCancelAutoGoals(bool keepProtective, bool keepAirUpOnly, bool keepRiseOnStart)
 {
     for (int i = 0; i < HH_CORNERS; i++)
     {
         Wheel *w = getWheel(i);
         if (w)
-            w->cancelAutoGoalIfActive(keepProtective, keepAirUpOnly);
+            w->cancelAutoGoalIfActive(keepProtective, keepAirUpOnly, keepRiseOnStart);
     }
 }
 

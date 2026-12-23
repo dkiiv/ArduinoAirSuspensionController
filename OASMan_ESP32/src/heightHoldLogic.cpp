@@ -352,6 +352,12 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
                 }
             }
         }
+        else
+        {
+            // Speed is in the 0.2..0.5 m/s hysteresis band (not stopped, not driving): the stop
+            // timer needs a continuous < 0.2 m/s window, so clear it instead of letting old stops add up.
+            stopSince_ = 0;
+        }
     }
 
     // ---- min-ride floor BEFORE any activity/grace returns: always urgent, raw reading, no filter or

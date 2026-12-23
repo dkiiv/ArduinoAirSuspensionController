@@ -781,6 +781,25 @@ static void test_twist_off_on_and_creep(void)
     check(c.logic.twistValid() && near(c.logic.twist(), -5.0f, 0.1f), "twist adopted once stopped (<0.2 m/s)");
 }
 
+static void test_stop_timer_hysteresis(void)
+{
+    printf("stop timer resets when speed re-enters the 0.2-0.5 m/s band\n");
+    Sim s;
+    s.in.speedMs = 2.0f;
+    s.run(15);
+    check(s.logic.driving(), "driving after high speed");
+    s.in.speedMs = 0.1f;
+    s.run(5); // 1.0 s < 0.2
+    check(s.logic.driving(), "1 s at <0.2 still driving");
+    s.in.speedMs = 0.3f;
+    s.run(2); // 0.4 s in hysteresis band resets stop timer
+    s.in.speedMs = 0.1f;
+    s.run(7); // 1.4 s continuous <0.2 (old timer would have parked at 2.8 s total)
+    check(s.logic.driving(), "hysteresis band reset prevents early park");
+    s.run(7); // total 2.6 s continuous <0.2
+    check(!s.logic.driving(), "2.5 s continuous <0.2 parks");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -813,6 +832,7 @@ int main(void)
     test_reenable_cleanup();
     test_min_ride_during_activity();
     test_twist_off_on_and_creep();
+    test_stop_timer_hysteresis();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

@@ -102,9 +102,13 @@
 #define ENABLE_CAN_BRIDGE 1
 
 /* Height-mode valve response guard (Wheel::goalRoutine): if a height-mode valve has been held
-   open this long and the height has not moved in the commanded direction by at least MIN_DELTA
-   (% height), the valve is closed, automatic height goals latch a sensor fault, and a vent is
-   undone with an equal air-up pulse. Tune on-car; disable with 0 ms if needed. */
+   open HEIGHT_VALVE_GUARD_MS and the height has not moved in the commanded direction by at least
+   HEIGHT_VALVE_GUARD_MIN_DELTA % height, the valve is closed. A sensor fault is latched (blocking
+   automatic height goals until the reading changes plausibly) only when the height moved the wrong
+   way or bag pressure shows air actually flowed (>= HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA in the
+   expected direction); no height change AND no pressure change is treated as no-flow (stop, no
+   latch, no undo). A sensor-fault vent is undone with an equal air-up pulse. Set 0 to disable all
+   guard paths (coarse, fine open-time, fine stall). Tune on-car. */
 #define HEIGHT_VALVE_GUARD_MS 500
 #define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
 #define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f // psi moved in expected direction = air flowed despite no height response

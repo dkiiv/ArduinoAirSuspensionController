@@ -131,7 +131,8 @@ public:
     // Protective fills (CAUTION); keepAirUpOnly=true additionally keeps automatic fills that can
     // only add air (onlyAirUp, e.g. bridgeless CAUTION fill-only leveling). Pending automatic
     // goals not kept are discarded.
-    void cancelAutoGoalIfActive(bool keepProtective = false, bool keepAirUpOnly = false);
+    void cancelAutoGoalIfActive(bool keepProtective = false, bool keepAirUpOnly = false,
+                                bool keepRiseOnStart = false);
     // Cancel height-hold-owned goals (HeightHold + Protective) active/pending, e.g. control disabled.
     void cancelHeightHoldGoals();
     // Cancel an in-flight legacy automatic goal when its feature is disabled.

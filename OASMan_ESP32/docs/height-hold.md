@@ -10,15 +10,17 @@ per-wheel `Wheel::maintainPressure()` behaviour for height-sensor cars.
 the bridge role/auth, bridge-aware vehicle-on/in-use gating (helpers remain compiled but are not called),
 height-hold controller/task and deferred `riseOnStart`, restoring legacy `Wheel::maintainPressure()` /
 sensorless / immediate `riseOnStart` paths (shared fixes in the branch — REST write-length validation,
-BLE advertisement refresh, Wheel goal arbitration/cancellation infrastructure — remain active). This Tesla
+BLE advertisement refresh/truncation, profile-index read/save bounds, non-air-out active-profile split,
+Wheel goal arbitration/cancellation infrastructure — remain active). This Tesla
 branch ships with `ENABLE_CAN_BRIDGE 1`.
 
 **Enabled when:** `ENABLE_CAN_BRIDGE` is `1` **and** `heightSensorMode` is on **and** `maintainPressure` is
-on **and** `safetyMode` is off. With `maintainPressure` off nothing changes (manual presets only).
+on **and** `safetyMode` is off. With `maintainPressure` off the height-hold controller does nothing (manual
+presets only), but the shared vehicle-in-use compressor gate and deferred `riseOnStart` still apply.
 Pressure mode is not completely untouched: legacy `maintainPressure()` (fill-only) is gated by
 `isVehicleInUse()`, and sensorless leveling (`heightsensorlessLevelling()`) is paused while OFF or in
-CAN caution (it can fill and vent). With `ENABLE_CAN_BRIDGE 0`, every `#if ENABLE_CAN_BRIDGE` gate below is
-removed and behavior matches upstream `main`. The height-mode valve response guard is part of the same
+CAN caution (it can fill and vent). With `ENABLE_CAN_BRIDGE 0`, the bridge/height-hold feature gates below
+are disabled (shared fixes remain active). The height-mode valve response guard is part of the same
 feature flag.
 
 ## What existed before on main
@@ -33,9 +35,9 @@ There was no height-sensor leveling routine with twist acceptance, leak detectio
 
 ## Vehicle ON / OFF gate (`isVehicleInUse()`)
 
-`isVehicleOn()` stays as-is (CAN awake via bridge / BLE client / ACC wire) and still drives power and
-lifecycle behaviour. Automatic air-up, height holding and the compressor use the stricter
-**`isVehicleInUse()`**:
+`isVehicleOn()` drives power/lifecycle as before (CAN awake via bridge / BLE client / ACC wire), with the
+new `vehicleOnInitialized` boot gate (false until the first debounced ACC/vehicle-on sample; documented
+below). Automatic air-up, height holding and the compressor use the stricter **`isVehicleInUse()`**:
 
 - **ON** = phone app connected (`getBLEConnectedClientCount() > 0`; the CAN-bridge client role is
   excluded from that count) **OR** CAN bridge reports gear != P **OR** CAN bridge reports speed > 0.2 m/s
@@ -72,10 +74,11 @@ of a parked car; only a fresh awake parked report clears the latch). CAUTION is 
 
 - **Never vents** — it does not assume the car is parked/moving and never airs down on untrusted/missing
   data. Any automatic (height-hold or legacy) goal already in flight is cancelled
-  (`cancelAutoGoalIfActive(true)`): the wheel routine stops, closes its valves and does not run the final
-  recheck/vent rounds. **Exception:** a protective min-ride air-up fill (`GoalSource::Protective`,
-  `onlyAirUp`) is explicitly kept running through CAUTION so the floor lift completes; it is cancelled
-  on OFF. Explicit user commands are not cancelled.
+  (`heightHoldCancelAutoGoals(true, true)` — keeps only protective and air-up-only fills): the wheel
+  routine stops, closes its valves and does not run the final recheck/vent rounds. **Exception:** a
+  protective min-ride air-up fill (`GoalSource::Protective`, `onlyAirUp`) is explicitly kept running
+  through CAUTION so the floor lift completes; it is cancelled on OFF. Explicit user commands are not
+  cancelled.
 - **Fill-only leveling is allowed** — below-target corners are filled air-up only
   (`onlyAirUp=true`, deadband `HH_DEADBAND_CAUTION` 4 %, same cooldown/grace as normal paths) toward the
   preset (plus the last accepted twist); above-target corners do nothing (no vent). This is what lets
@@ -152,7 +155,9 @@ is paused while caution is active.
   This guard covers both the coarse drive loop and the fine-pulse phase (fine bursts accumulate actual
   valve-open time per direction until the 500 ms response window is reached; direction changes re-arm
   the baseline; a fine stall after `FINE_PULSE_MAX_TRIES` uses the same pressure/no-flow classification
-  and stops the routine). A trip in either phase also ends the routine's final cross-corner recheck rounds
+  only once the accumulated open time reaches the guard window, and always stops the routine).
+  `HEIGHT_VALVE_GUARD_MS=0` disables all guard paths (coarse, fine open-time, fine stall/undo).
+  A trip in either phase also ends the routine's final cross-corner recheck rounds
   (`heightGuardTripped`) so the same routine cannot re-enter the fine phase and vent again.
   Manual direct valve control (BLE valve characteristic / gamepad) is an explicit path and is not
   sensor-guarded or arbitrated by this controller; height hold waits while any valve is open.
@@ -221,7 +226,7 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged (0 disables) |
+| `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged; 0 disables all guard paths (coarse/fine/fine-stall) |
 | `HEIGHT_VALVE_GUARD_MIN_DELTA` | 0.15 % | minimum height movement in the commanded direction within the guard window |
 | `HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA` | 1.0 psi | expected-direction bag pressure movement that proves air flowed despite no height response (latches sensor fault) |
 | `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` | 1.0 % | raw height change that clears a latched sensor fault (while idle) |
@@ -229,14 +234,15 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 ## Integration points
 
 - `Wheel` goal provenance (`GoalSource::User / HeightHold / Protective / Maintain / Sensorless / RiseOnStart`):
-  every automatic caller is marked automatic and refused while a routine is already running (never
-  preempts an explicit user goal). OFF cancels all automatic goals including protective fills; CAUTION
-  cancels automatic hold/legacy goals that could vent but keeps running/pending protective min-ride fills
-  and automatic fills that are air-up only (`onlyAirUp`, including bridgeless fill-only leveling); pending
-  automatic goals not kept are discarded. A min-ride Protective fill preempts a conflicting
-  non-protective automatic goal
-  (cancels it, closes valves, then starts the air-up-only fill). Explicit user goals may cancel and queue
-  behind an active routine.
+  an automatic caller never preempts an explicit User goal; while a routine is already running, ordinary
+  automatic sources return a no-op `true` and RiseOnStart returns false so its caller retries (the one
+  automatic preemption is a Protective min-ride fill preempting a non-protective automatic goal). OFF
+  cancels all automatic goals including protective fills; CAUTION cancels automatic hold/legacy goals
+  that could vent but keeps running/pending protective min-ride fills and automatic fills that are air-up
+  only (`onlyAirUp`, including bridgeless fill-only leveling); pending automatic goals not kept are
+  discarded. A min-ride Protective fill preempts a conflicting non-protective automatic goal (cancels it,
+  closes valves, then starts the air-up-only fill). Explicit user goals may cancel and queue behind an
+  active routine.
 - Transitions: disabling height hold (maintain-pressure off / safety mode / mode off) cancels height-hold
   goals; disabling maintain-pressure/sensorless cancels their in-flight automatic goals; safety mode cancels
   all automatic goals. Changing `heightSensorMode` cancels ALL active/pending goals (including User) before
@@ -273,7 +279,7 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **83/83** height-hold checks over 21
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **87/87** height-hold checks over 22
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks and **8/8** profile-index bounds checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
@@ -286,7 +292,7 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   keeps latch, frozen/older/wrapped seq, older-seq-within-1s snapshot immunity, sample-age budget,
   reconnect seq reset, caution rules) via a small host Arduino stub; 12/12 in-use decision checks
   (bridgeless phone, bridge gear/speed, ACC wire, motion latch, awake=0 asleep overriding phone/ACC);
-  twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s.
+  twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s; stop-timer hysteresis reset.
 - `OASMan_ESP32`: `manifold_v4_dev` and `manifold_v4_release` build with the controller included (use
   `ENABLE_CAN_BRIDGE 1`; `0` disables the bridge/height-hold paths and uses the legacy control paths).
 

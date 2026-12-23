@@ -160,6 +160,8 @@ static void test_edge_profile(void)
     check(g_edge.defs[CP_GEAR].scale == 2.0 && g_edge.defs[CP_GEAR].msg_id == 300, "scaled gear signal parsed");
     check(g_edge.defs[CP_STEER].msg_id == 300 && g_edge.defs[CP_STEER].start_bit == 16,
           "duplicate signal name: first definition (MSG 300, bit 16) wins");
+    check(strcmp(g_edge.ble_name, "EDGE-01") == 0 && g_edge.bridge_key == 0x12345678u,
+          "ble_name= and bridge_key= parsed from profile.cfg");
     const char *wanted[1] = {"BadSig"};
     dbc_signal_t bad;
     check(dbc_lookup_signals("fixtures/edge/edge.dbc", wanted, 1, &bad, err, sizeof(err)) == 0 && !bad.found,
