@@ -35,3 +35,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_profile_index.cpp \
     -lm -o "$OUT5"
 "$OUT5"
+
+OUT6="${TMPDIR:-/tmp}/oasman_vehicle_status_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../../ESP32_SHARED_LIBS/src \
+    test_vehicle_status.cpp \
+    -lm -o "$OUT6"
+"$OUT6"

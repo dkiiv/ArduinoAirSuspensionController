@@ -1,6 +1,7 @@
 #include "ble.h"
 #include <user_defines.h>
 #include <CanBridgeProtocol.h>
+#include <VehicleStatus.h>
 #include "../vehicleSignals.h"
 #include "../heightHold.h"
 #include "../components/profile_index.h"
@@ -743,6 +744,22 @@ void ble_notify()
         }
 
         StatusPacket statusPacket(getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(), getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue(), getCompressor()->getTankPressure(), statusBittset, AIPercentage);
+
+        VehicleStatus vehicle = {};
+        VehicleSignals signals = {};
+        if (vehicleSignalsGet(signals))
+        {
+            vehicle.fresh = true;
+            vehicle.awake = signals.awake;
+            vehicle.speedValid = signals.speedValid;
+            vehicle.speedMs = signals.speedMs;
+            vehicle.gearValid = signals.gearValid;
+            vehicle.gear = signals.gear;
+            vehicle.ageMs = signals.ageMs;
+        }
+        vehicle.canCaution = vehicleSignalsCanCaution();
+        vehicle.presetIndex = getActiveProfileIndex();
+        encodeVehicleStatus(statusPacket.args, vehicle);
 
         memcpy(status_characteristic_data, statusPacket.tx(), BTOAS_PACKET_SIZE);
 

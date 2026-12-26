@@ -143,6 +143,24 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   (SNA, DLC, range and signal freshness are checked). Treat CAN data as trusted-wire input for now; add
   per-message CRC/counter checks before relying on it against corrupted/replayed traffic.
 
+## Vehicle status to UI clients (`ESP32_SHARED_LIBS/src/VehicleStatus.h`)
+
+The 4 Hz `STATUSREPORT` to UI clients carries this block. The touchscreen reads it; the mobile app does
+not yet. Multi-byte values are little-endian.
+
+| `args[]` byte | Content |
+|---|---|
+| 16 | block version = 1 (0 = manifold firmware without the block) |
+| 17 | flags: 1 fresh, 2 awake, 4 speed valid, 8 gear valid, 16 CAN caution |
+| 18 | gear: 1=P 2=R 3=N 4=D, 0 unknown |
+| 19 | active preset index, 0-based |
+| 20-21 | speed, u16, 0.01 m/s |
+| 22-23 | age of the CAN data when sent, u16, ms |
+| 24 | stance: 0 none, 1 air out, 2 cheetah, 3 axle lift (reserved, always 0 for now) |
+
+Without fresh bridge data, awake, gear, speed, age and the valid flags are all 0. On the controller,
+`getVehicleStatus()` returns false when the link is down or the last status packet is older than 1 s.
+
 ## Vehicle-on semantics (only when `ENABLE_CAN_BRIDGE 1`)
 
 Before: with `BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON = true`, `isVehicleOn()` was "an
@@ -196,7 +214,7 @@ log on the bridge side and the on-car validation checklist.
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
 - `OASMan_ESP32/test/run_tests.sh`: 94/94 height-hold checks over 24 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
-  bounds checks; see
+  bounds checks + 22/22 vehicle-status block checks; see
   `docs/height-hold.md` and `docs/can-bridge.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~681 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):

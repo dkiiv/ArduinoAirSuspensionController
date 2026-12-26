@@ -1162,6 +1162,8 @@ class BLEManager extends ChangeNotifier {
       if (data.length >= 20) {
         handleStatusBittset(data.sublist(16, 20));
       }
+      // data[20..28] (args 16..24) now carry vehicle speed/gear/preset, not read here yet.
+      // Byte table: OASMan_ESP32/docs/can-bridge.md.
 
       pressureValues = {
         "frontLeft": wheelPressures[2].toString(),
