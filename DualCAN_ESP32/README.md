@@ -112,7 +112,9 @@ The decoder is generic. To add a car:
      load error (printed on serial; the profile is invalid and the bridge keeps CAN alive but disables
      BLE, like any unprovisioned profile).
    - Gear: P/R/N/D are derived from `VAL_` texts ending in `_P`/`_R`/`_N`/`_D` or plain `P`/`R`/`N`/`D`
-     (or `PARK`/`REVERSE`/`NEUTRAL`/`DRIVE`), ignoring texts containing `SNA`/`INVALID`/`UNKNOWN`; or set
+     (or `PARK`/`REVERSE`/`NEUTRAL`/`DRIVE`), ignoring texts containing `SNA`/`INVALID`/`UNKNOWN`. Only an exact
+     single letter or an explicit `_P/_R/_N/_D`/word maps: other words such as `SLEEP`/`ERROR`/`NOT_DEFINED`
+     never become a gear; or set
      `gear_map` explicitly (raw:letter pairs). `VAL_` text like `DI_GEAR_P` works out of the box.
    - `speed_unit`: the bridge needs m/s; set the unit the DBC's scale/offset produces (many DBCs are km/h,
      some mph). The `[-40|285]` bracket in the DBC bounds the plausibility window (speed min 0, max from
@@ -199,7 +201,9 @@ The manifold's existing GATT server is used; no new GATT service.
 | 18 | u16 LE | sample_age_ms: age of the oldest CAN sample in this report (end-to-end freshness) |
 
 `awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
-valid while a decoded frame is younger than 1 s. Validity, SNA raw values, range checks and DLC checks are
+valid while a decoded frame is younger than 700 ms (leaving room for the 100 ms report cadence inside the
+manifold's 1 s end-to-end budget). Speed values down to -0.14 m/s (standstill noise / reverse) are accepted
+and clamped to 0. Validity, SNA raw values, range checks and DLC checks are
 all enforced in the decoder (see `test/test_vehicle_state.c`).
 
 ## Build, flash, test
@@ -215,7 +219,7 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-91 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+94 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -279,5 +283,5 @@ decoded values every 10 s. On the board:
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
 | `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 91 host checks (real opendbc DBC + generic + edge fixtures) |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 94 host checks (real opendbc DBC + generic + edge fixtures) |
 | `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |

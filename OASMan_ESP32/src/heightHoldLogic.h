@@ -162,4 +162,5 @@ private:
     bool everActive_ = false;
     float heightMax_ = 100.0f;
     bool lastEnabled_ = false;
+    float floor_[HH_CORNERS] = {0, 0, 0, 0}; // min ride + margin while calibrated (0 = no floor)
 };

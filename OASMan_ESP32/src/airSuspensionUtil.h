@@ -49,6 +49,7 @@ bool isVehicleInUse();
 byte getActiveProfileIndex();
 // Deferred cold-boot "rise on start" preset load (runs once vehicle-in-use is stable and healthy).
 void requestRiseOnStart();
+bool isParkedForRemote();
 void riseOnStartLoop();
 bool isVehicleParked(bool dontTrustEBrakeAlone = false, bool requireBothAccAndEbrake_or_GPS = false);
 bool isKeepAliveTimerExpired();

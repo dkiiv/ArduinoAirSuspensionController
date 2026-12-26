@@ -1,6 +1,7 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
+#include <math.h>
 #include <atomic>
 #include <mutex>
 #include "heightHold.h"
@@ -130,7 +131,6 @@ void setupManifold()
 #if EBRAKE_WIRE_FUNCTIONALITY
 
 const int ebrakeSampleSize = AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE == true ? 2 : 20; // when normal ebrake on, use long sample of 20 samples (2 seconds). When doing double lock mode, only take 2 samples (100ms per sample) to make it a bit more snappy on time
-bool ebrakeHistory[ebrakeSampleSize];
 int ebrakeCounter = 0;
 bool ebrakeOn = false;
 
@@ -144,7 +144,9 @@ void ebrakeWireLoop()
 {
     // when e brake is not engaged, the 3.3v through the 10k resistor goes to the esp32. That means we get a high reading when ebrake is off. When ebrake is on, we get a low reading
     bool previousReading = ebrakeOn;
-    sampleReading(ebrakeOn, ebrakeWire->digitalRead() == LOW, ebrakeHistory, ebrakeCounter, ebrakeSampleSize);
+    // Engage after ebrakeSampleSize consecutive LOW samples; release on the first HIGH.
+    ebrakeCounter = ebrakeWire->digitalRead() == LOW ? (ebrakeCounter < ebrakeSampleSize ? ebrakeCounter + 1 : ebrakeSampleSize) : 0;
+    ebrakeOn = ebrakeCounter >= ebrakeSampleSize;
 
 #if ENABLE_AIR_OUT_ON_SHUTOFF
 #if AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE
@@ -251,6 +253,20 @@ bool isVehicleParked(bool dontTrustEBrakeAlone, bool requireBothAccAndEbrake_or_
 
 #pragma endregion
 
+// "Parked" for RF / sensorless: once a CAN bridge has been seen, only live CAN proves it.
+bool isParkedForRemote()
+{
+#if ENABLE_CAN_BRIDGE
+    if (vehicleSignalsBridgeSeenRecently(UINT32_MAX))
+    {
+        VehicleSignals v;
+        return vehicleSignalsGet(v) && v.awake && v.gearValid && v.gear == CAN_GEAR_P && v.speedValid &&
+               v.speedMs <= 0.2f;
+    }
+#endif
+    return isVehicleParked();
+}
+
 #pragma region wheel_functions
 
 bool isAnyWheelActive()
@@ -305,6 +321,8 @@ std::atomic<bool> activeProfileCommanded{false};
 static std::atomic<bool> s_riseOnStartPending{false};
 static uint32_t s_riseSinceMs = 0;
 static std::atomic<uint32_t> s_userPresetEpoch{0};
+static uint8_t s_riseIssued = 0; // wheels already given their rise goal
+static uint8_t s_riseTries = 0;  // eligible attempts left after a partial issue
 // Serializes explicit vs rise-on-start preset loads across BLE/RF/controller/main tasks so an
 // explicit user preset can never be overwritten by a concurrent rise-on-start activeProfile store.
 static std::mutex s_presetLoadMx;
@@ -327,12 +345,21 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
     }
     if (autoSource)
     {
-        // Rise-on-start must not preempt Protective min-ride fills or explicit User goals. Cancel
-        // non-protective height-hold automatic work and wait until all wheel routines are idle;
-        // the caller retries when false is returned.
-        if (heightHoldEnabled())
-            heightHoldCancelAutoGoals(true, false, true); // keep Protective + any already-issued Rise goals
-        if (isAnyWheelActive())
+        // Checked under the lock: a user load that cleared pending before us wins in either order.
+        if (!s_riseOnStartPending.load())
+            return false;
+        // Never preempt Protective / User goals; only touch wheels that have not had their rise goal yet,
+        // so a wheel that refuses (e.g. latched sensor fault) cannot make the retry fight height hold/twist.
+        bool busy = false;
+        for (int i = 0; i < 4; i++)
+        {
+            if (s_riseIssued & (1u << i))
+                continue;
+            if (heightHoldEnabled())
+                getWheel(i)->cancelAutoGoalIfActive(true, false, true);
+            busy |= getWheel(i)->isActive();
+        }
+        if (busy)
             return false;
     }
     // Air-out (shutdown / e-brake double-lock) loads the lowest profile as a one-off command; it
@@ -358,6 +385,13 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
             heightHoldCancelAutoGoals(false); // user preset / air-out preempts automatic work
         if (!airOut && !autoSource)
             twistAdjusted = heightHoldAdjustPresetGoals(goals);
+    }
+    if (autoSource)
+    {
+        for (int i = 0; i < 4; i++)
+            if (!(s_riseIssued & (1u << i)) && initPressureGoalWithStretch(i, goals[i], true, false))
+                s_riseIssued |= (uint8_t)(1u << i);
+        return s_riseIssued == 0x0F;
     }
     bool allIssued = true;
     allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
@@ -587,6 +621,8 @@ void accessoryWireLoop()
 
 void requestRiseOnStart()
 {
+    s_riseIssued = 0;
+    s_riseTries = 0;
     s_riseOnStartPending.store(true);
     s_riseSinceMs = 0;
 }
@@ -615,6 +651,8 @@ void riseOnStartLoop()
             s_riseOnStartPending.store(false);
         else if (s_userPresetEpoch.load() != epoch)
             s_riseOnStartPending.store(false); // explicit user preset intervened: user wins
+        else if (++s_riseTries >= 40)
+            s_riseOnStartPending.store(false); // ~60 s of eligible attempts: give up, leave height hold in charge
         else
             s_riseSinceMs = millis() ? millis() : 1; // delayed/refused by a wheel: keep pending and retry
     }

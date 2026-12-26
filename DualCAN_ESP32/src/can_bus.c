@@ -104,15 +104,21 @@ void can_bus_service(can_bus_t *b, uint32_t now_ms)
     {
         if (!off_since[b->bus_id])
             off_since[b->bus_id] = now_ms ? now_ms : 1;
-        else if ((uint32_t)(now_ms - off_since[b->bus_id]) >= 1000)
+        else if ((uint32_t)(now_ms - off_since[b->bus_id]) >= 1000 &&
+                 twai_initiate_recovery_v2(b->handle) == ESP_OK)
         {
             ESP_LOGW(TAG, "bus%d bus-off -> recovery", b->bus_id);
-            twai_initiate_recovery_v2(b->handle);
-            off_since[b->bus_id] = 0;
+            off_since[b->bus_id] = now_ms ? now_ms : 1; // stays non-zero: "recovery pending"
         }
     }
     else if (st.state != TWAI_STATE_RECOVERING)
     {
+        if (st.state == TWAI_STATE_STOPPED && off_since[b->bus_id])
+        {
+            // Recovery finished (bus-off -> recovering -> stopped); restart the controller.
+            ESP_LOGW(TAG, "bus%d recovery complete -> restart", b->bus_id);
+            twai_start_v2(b->handle);
+        }
         off_since[b->bus_id] = 0;
     }
 }

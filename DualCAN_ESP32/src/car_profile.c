@@ -65,6 +65,8 @@ static void upper_str(char *s)
 // P/R/N/D from a DBC value text such as "DI_GEAR_P" or plain "P"; 0 when it is not a gear position.
 static uint8_t gear_code_from_text(const char *text)
 {
+    if (strlen(text) >= DBC_VAL_TEXT_MAX - 1)
+        return 0; // possibly truncated: never guess a gear from it
     char u[DBC_VAL_TEXT_MAX];
     strncpy(u, text, sizeof(u) - 1);
     u[sizeof(u) - 1] = '\0';
@@ -74,7 +76,7 @@ static uint8_t gear_code_from_text(const char *text)
     const size_t n = strlen(u);
     if (n == 0)
         return 0;
-    char last = u[n - 1];
+    char last = (n == 1) ? u[0] : 0; // only a single letter or the explicit words/suffixes below
     if (strcmp(u, "PARK") == 0 || (n >= 2 && strcmp(u + n - 2, "_P") == 0))
         last = 'P';
     else if (strcmp(u, "REVERSE") == 0 || (n >= 2 && strcmp(u + n - 2, "_R") == 0))
@@ -178,6 +180,19 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     char line[512];
     while (fgets(line, sizeof(line), f))
     {
+        if (!strchr(line, '\n') && !feof(f))
+        {
+            int c; // drop the rest of an over-long line so it is never parsed as a new line
+            while ((c = fgetc(f)) != EOF && c != '\n')
+                ;
+            if (line[0] != '#')
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "profile.cfg line too long");
+                fclose(f);
+                return false;
+            }
+        }
         char *hash = strchr(line, '#');
         if (hash)
             *hash = '\0';
@@ -264,13 +279,18 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             strncpy(gear_map, v, sizeof(gear_map) - 1);
             have_gear_map = true;
         }
-        else if (strcmp(k, "steering_validity_ok") == 0)
+        else if (strcmp(k, "steering_validity_ok") == 0 || strcmp(k, "steering_status_ok") == 0)
         {
-            p->steer_validity_ok = (uint32_t)strtoul(v, NULL, 0);
-        }
-        else if (strcmp(k, "steering_status_ok") == 0)
-        {
-            p->steer_status_ok = (uint32_t)strtoul(v, NULL, 0);
+            char *end = NULL;
+            unsigned long n = strtoul(v, &end, 0);
+            if (end == v || *end || *v == '-')
+            {
+                if (err && errlen)
+                    snprintf(err, errlen, "bad %s= line", k);
+                fclose(f);
+                return false;
+            }
+            if (k[9] == 'v') p->steer_validity_ok = (uint32_t)n; else p->steer_status_ok = (uint32_t)n;
         }
         else if (strcmp(k, "wheelbase_m") == 0)
         {
@@ -371,8 +391,9 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
 
         if (s == CP_SPEED)
         {
-            // Speed must be non-negative; upper bound from the DBC range when sane.
-            set_def_min_max(d, 0.0, (fs->dbc_max > 10.0 && fs->dbc_max < 1000.0) ? fs->dbc_max : 300.0);
+            // Small negative values (standstill noise / reverse) are clamped to 0 in vehicle_state.c;
+            // upper bound from the DBC range when sane.
+            set_def_min_max(d, -2.0, (fs->dbc_max > 10.0 && fs->dbc_max < 1000.0) ? fs->dbc_max : 300.0);
         }
         else if (s == CP_STEER)
         {
@@ -382,7 +403,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         else
         {
             set_def_min_max(d, fs->dbc_min < fs->dbc_max ? fs->dbc_min : 0.0,
-                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 7.0);
+                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 0.0); // [0|0] = no range check
         }
     }
 

@@ -207,6 +207,13 @@ static void test_edge_profile(void)
     check(car_profile_gear_raw(&g_edge, 1) == CAN_GEAR_P && car_profile_gear(&g_edge, 2.0) == CAN_GEAR_P,
           "raw lookup and physical inverse both map scaled raw 1 to P");
 
+    // VAL_ words that merely end in P/R/D (SLEEP/ERROR/NOT_DEFINED) are not gear positions.
+    {
+        car_profile_t wp;
+        const bool ok = car_profile_load(&wp, "fixtures/words", err, sizeof(err));
+        check(!ok && strstr(err, "no gear mapping") != NULL, "gear words SLEEP/ERROR/NOT_DEFINED are not mapped");
+    }
+
     // Wrong message with the duplicate name must not decode as the selected steering signal.
     memset(d, 0x55, sizeof(d));
     vehicle_state_on_frame(&s, 0, 301, d, 8, 400);
@@ -246,6 +253,8 @@ static void test_signal_decode(void)
     check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v), "speed 285.04 km/h outside DBC max 285");
     frame_speed(d, 4000);
     check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, 280.0, 1e-6), "speed raw 4000 = 280 km/h valid");
+    frame_speed(d, 499); // -0.08 kph: standstill noise / reverse must not invalidate speed
+    check(signal_decode(&g_tesla.defs[CP_SPEED], d, 8, &v) && near(v, -0.08, 1e-6), "speed raw 499 (-0.08 kph) accepted");
     frame_speed(d, 1000);
     check(!signal_decode(&g_tesla.defs[CP_SPEED], d, 2, &v), "speed needs 3 bytes (12|12)");
 
@@ -287,6 +296,16 @@ static void test_vehicle_state(void)
               !(r.flags & CAN_REPORT_FLAG_BUS1_ALIVE),
           "bus0 traffic -> awake + bus0 alive, bus1 not alive");
     check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111, "speed 40 km/h -> 11.11 m/s (1111)");
+    { // raw 499 (-0.08 kph) reports as valid speed 0, not invalid/CAUTION
+        uint8_t ds[8];
+        frame_speed(ds, 499);
+        vehicle_state_on_frame(&s, 0, 0x257, ds, 8, 1000);
+        vehicle_state_build_report(&s, 1000, &r);
+        check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 0, "speed raw 499 -> valid, clamped to 0 m/s");
+        frame_speed(ds, 1000);
+        vehicle_state_on_frame(&s, 0, 0x257, ds, 8, 1000);
+        vehicle_state_build_report(&s, 1000, &r);
+    }
     check((r.flags & CAN_REPORT_FLAG_GEAR_VALID) && r.gear == CAN_GEAR_D, "gear D reported");
     check(r.sample_age_ms == 0, "sample_age_ms=0 when all used samples are from now");
     check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "steering not valid before any steering frame");

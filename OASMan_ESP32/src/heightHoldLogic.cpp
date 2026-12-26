@@ -14,7 +14,7 @@ float HeightHoldLogic::cornerTarget(int i) const
     if (!driving_ && twistValid_)
         t += twistSign(i) * twistW_;
     float hi = heightMax_ > 0.0f ? heightMax_ : 100.0f;
-    return clampf(t, 0.0f, hi);
+    return clampf(t, floor_[i], hi); // never target below the min-ride floor (0 when uncalibrated)
 }
 
 void HeightHoldLogic::reset()
@@ -56,7 +56,7 @@ bool HeightHoldLogic::adjustTargetsForPresetLoad(float goals[HH_CORNERS]) const
         return false;
     float hi = heightMax_ > 0.0f ? heightMax_ : 100.0f;
     for (int i = 0; i < HH_CORNERS; i++)
-        goals[i] = clampf(goals[i] + twistSign(i) * twistW_, 0.0f, hi);
+        goals[i] = clampf(goals[i] + twistSign(i) * twistW_, floor_[i], hi);
     return true;
 }
 
@@ -115,6 +115,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         havePreset_ = true;
         lastEnabled_ = true;
     }
+    for (int i = 0; i < HH_CORNERS; i++)
+        floor_[i] = in.minRide[i] > 0.0f ? in.minRide[i] + HH_MIN_RIDE_MARGIN : 0.0f;
 
     // ---- height filter (shorter tau while parked, longer while driving to ignore pitch/roll) ----
     uint32_t dt = hfAt_ ? (in.nowMs - hfAt_) : 200u;
@@ -150,6 +152,12 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             hfValid_ = false;
         lastCaution_ = true;
         out.state = HH_CAUTION;
+        offRefValid_ = false; // next OFF must take a fresh leak baseline
+        // Without speed/CAN evidence a twist accepted at another spot is not trustworthy: drop it and
+        // re-measure after the link returns (no stale diagonal vented on flat ground).
+        twistValid_ = false;
+        twistW_ = 0.0f;
+        needAdoptTwist_ = true;
         for (int i = 0; i < HH_CORNERS; i++)
             out.leakNoted[i] = leak_[i];
         stable_ = false;

@@ -129,8 +129,11 @@ void addAuthed(hci_con_handle_t conn_id)
 {
     authedClients.insert(conn_id);
 }
+static void releaseBleHeldValves(hci_con_handle_t conn_id);
 void addCanBridge(hci_con_handle_t conn_id)
 {
+    // A UI handle that re-authenticates as the bridge keeps no actuation rights: release what it held.
+    releaseBleHeldValves(conn_id);
     canBridgeClients.insert(conn_id);
     vehicleSignalsSetBridgeConnected(true);
     Serial.printf("CAN bridge authenticated on handle %i (excluded from BLE client count)\n", conn_id);
@@ -231,6 +234,11 @@ void removeAuthed(hci_con_handle_t conn_id)
 // ATT read callback
 static uint16_t att_read_callback(hci_con_handle_t con_handle, uint16_t att_handle, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
 {
+    // Characteristic values are only readable by an authenticated client: the REST buffer holds the last
+    // packet (an auth request carries the passkey and the bridge key).
+    if ((att_handle == status_characteristic_value_handle || att_handle == rest_characteristic_value_handle ||
+         att_handle == valve_control_characteristic_value_handle) && !isAuthed(con_handle))
+        return ATT_ERROR_READ_NOT_PERMITTED;
     if (att_handle == status_characteristic_value_handle)
     {
         return att_read_callback_handle_blob(status_characteristic_data, sizeof(status_characteristic_data), offset, buffer, buffer_size);
@@ -263,16 +271,17 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet);
 // Last valve bitset written over the VALVECONTROL characteristic. File scope (was: a
 // static local inside att_write_callback) so the disconnect handler can release it.
 static unsigned int valveTableValues = 0;
+static hci_con_handle_t valveTableOwner = HCI_CON_HANDLE_INVALID;
 
 // Safety: a client can drop (out of range, app killed, battery dead) while it is still
 // holding a valve open, and nothing would ever write the closing bitset - leaving that
 // solenoid energized indefinitely. On any disconnect, force the bitset back to 0 and
 // close whatever it had open.
-static void releaseBleHeldValves()
+static void releaseBleHeldValves(hci_con_handle_t conn_id)
 {
-    if (valveTableValues == 0)
+    if (valveTableValues == 0 || valveTableOwner != conn_id)
     {
-        return;
+        return; // only the client that wrote the bitset can release it (a stranger/bridge disconnect must not)
     }
 
     Serial.printf("Client disconnected with valve bitset %u still open, closing all\n", valveTableValues);
@@ -286,6 +295,7 @@ static void releaseBleHeldValves()
         }
     }
     valveTableValues = 0;
+    valveTableOwner = HCI_CON_HANDLE_INVALID;
 }
 
 // ATT write callback
@@ -417,6 +427,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 }
             }
             valveTableValues = valveControlBittset;
+            valveTableOwner = valveControlBittset ? con_handle : HCI_CON_HANDLE_INVALID;
         }
         return 0;
     }
@@ -501,7 +512,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         log_i("Client disconnected!");
         removeAuthed(hci_event_disconnection_complete_get_connection_handle(packet));
         // don't leave a valve open because the client disconnected mid-hold
-        releaseBleHeldValves();
+        releaseBleHeldValves(hci_event_disconnection_complete_get_connection_handle(packet));
         gap_advertisements_enable(1);
         break;
 
@@ -530,6 +541,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
 #include "btstack.h"
 
 static std::vector<uint8_t> adv_data;
+static String s_localName; // BTstack keeps the pointer passed to gap_set_local_name
 void generateAdvData(String name)
 {
     adv_data.clear();
@@ -556,7 +568,8 @@ void generateAdvData(String name)
 static void refreshAdvData()
 {
     gap_advertisements_enable(false);
-    gap_set_local_name(getbleName().c_str());
+    s_localName = getbleName();
+    gap_set_local_name(s_localName.c_str());
     generateAdvData(getbleName());
     gap_advertisements_set_data(adv_data.size(), adv_data.data());
     gap_advertisements_enable(true);
@@ -573,7 +586,8 @@ void ble_setup()
 
     // Set device name
     // Update GAP local name (used by GATT Device Name characteristic)
-    gap_set_local_name(getbleName().c_str());
+    s_localName = getbleName();
+    gap_set_local_name(s_localName.c_str());
     gap_discoverable_control(1);
 
     gap_set_max_number_peripheral_connections(MAX_CONNECTIONS);
@@ -824,8 +838,11 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         break;
     case BTOasIdentifier::PRESETREPORT:
     {
-        ProfileRaw p = readProfile(((PresetPacket *)packet)->getProfile());
-        PresetPacket presetPacket(((PresetPacket *)packet)->getProfile(), p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER], p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]);
+        const int presetIdx = ((PresetPacket *)packet)->getProfile();
+        if (!profileIndexValid(presetIdx, MAX_PROFILE_COUNT))
+            break;
+        ProfileRaw p = readProfile((byte)presetIdx);
+        PresetPacket presetPacket(presetIdx, p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER], p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]);
         packetMover::sendRestPacket(&presetPacket, con_handle);
         presetPacket.dump();
 

@@ -188,13 +188,13 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 91/91 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+- `DualCAN_ESP32/test/run_tests.sh`: 94/94 checks (DBC parser on the real opendbc Tesla DBC + synthetic
   non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
   scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
   immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
   wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
   round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 91/91 height-hold checks over 23 scenarios + 22/22 valve-response
+- `OASMan_ESP32/test/run_tests.sh`: 94/94 height-hold checks over 24 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
   bounds checks; see
   `docs/height-hold.md` and `docs/can-bridge.md`.

@@ -107,9 +107,11 @@
    automatic height goals until the reading changes plausibly) only when the height moved the wrong
    way or bag pressure shows air actually flowed (>= HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA in the
    expected direction); no height change AND no pressure change is treated as no-flow (stop, no
-   latch, no undo). A sensor-fault vent is undone with an equal air-up pulse. Set 0 to disable all
-   guard paths (coarse, fine open-time, fine stall). Tune on-car. */
+   latch, no undo). A sensor-fault vent is undone with an equal air-up pulse. A fill starting at/below
+   max(minRide, 10 %) may take HEIGHT_VALVE_GUARD_LIFT_MS to lift off. Set 0 to disable all guard paths
+   (coarse, fine open-time, fine stall). Tune on-car. */
 #define HEIGHT_VALVE_GUARD_MS 500
+#define HEIGHT_VALVE_GUARD_LIFT_MS 3000 // a fill starting at/below max(minRide,10%) may take this long to lift off
 #define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
 #define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f // psi moved in expected direction = air flowed despite no height response
 #define HEIGHT_SENSOR_FAULT_CLEAR_DELTA 1.0f // height % reading change that clears a latched fault

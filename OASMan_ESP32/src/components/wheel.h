@@ -93,7 +93,7 @@ private:
     };
     std::atomic<uint8_t> goalSource{(uint8_t)GoalSource::User};
     std::atomic<bool> cancelGoalRequested{false};
-    std::mutex goalMx; // serializes goal command / pending / arm state across tasks
+    std::recursive_mutex goalMx; // serializes goal command / pending / arm state across tasks
     bool twistAdjusted = false; // User goal carried parked ground-twist offsets
     bool pendingGoalValid = false;
     int pendingGoal = 0;

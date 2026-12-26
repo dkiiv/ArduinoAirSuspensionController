@@ -84,7 +84,7 @@ of a parked car; only a fresh awake parked report clears the latch). CAUTION is 
   preset (plus the last accepted twist); above-target corners do nothing (no vent). This is what lets
   height hold work without the CAN bridge: the bridge is the car-status "eyes" for *venting* decisions,
   not for raising a low corner.
-- **No twist adoption** — targets keep the last accepted twist state.
+- **No twist adoption; stale twist dropped** — entering CAUTION clears any accepted ground twist, so a car driven elsewhere during a link loss is not held/vented against the old diagonal; the twist is re-measured after the link returns and the car is confirmed stopped. The next OFF baseline is also re-taken.
 - **Hard min-ride floor** still lifts immediately (air up only), goal clamped to at least
   `minRide + 1 %` and at least current height + 0.5 %, so it can never command a descent; the wheel
   receives `onlyAirUp = true` + `GoalSource::Protective`. Min-ride is evaluated before activity/grace
@@ -125,7 +125,9 @@ is paused while caution is active.
   measured, it is lifted air-up-only first and twist adoption is retried after the fill settles (never
   dropped, so the spot is not later leveled flat).
 - **Holding:** per-corner error vs `preset ± twist`; beyond 2.5 % the corner gets a goal to the target
-  (fill/vent via the normal `Wheel::initPressureGoal` goal routine).
+  (fill/vent via the normal `Wheel::initPressureGoal` goal routine). Targets are clamped to the min-ride
+  floor, so a preset below min ride is held at min ride + 1 % while height hold (maintain pressure) is on
+  instead of being vented and re-lifted forever.
 - **Load detection:** height below target with bag pressure up > 1.2 psi vs the settled reference →
   classified `load`, filled back to target (e.g. passengers/trunk while stopped).
 - **Leak detection:** height below target while pressure does not rise (≤ +1.0 psi vs reference) →
@@ -148,14 +150,21 @@ is paused while caution is active.
   opposite (air-up) valve is opened for the same duration (capped 1 s) to undo the bad movement; filling is
   never "undone" by venting. While the fault is latched, automatic height goals for that wheel are refused
   (`initPressureGoalAuto` / `Protective` / `Maintain` / `Sensorless` / `RiseOnStart` return false); explicit
-  **User** goals are still executed. The fault clears automatically when height mode is turned off or the
-  raw height reading changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %) while the wheel is idle. Serial:
+  **User** goals are still executed. Height mode checks the tank against the bag before any fill (a tank
+  below bag pressure would drain the bag backwards and falsely latch). A fill starting at or below
+  max(min ride, 10 %) may take up to `HEIGHT_VALVE_GUARD_LIFT_MS` (3000 ms) to lift off without being classed
+  as a fault. A reading that moves and then freezes closes the valve and stops the routine without a latch
+  or undo; a vent that started resting on the stops is not latched. The latch clears automatically when
+  height mode is turned off or the raw height reading changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %)
+  for 2 s while the wheel is idle (the undo pulse itself cannot clear it), and the undo is skipped when
+  the tank is at or below bag pressure. Serial:
   `Wheel N: height sensor no/wrong response to vent after 500 ms (h 60.0 -> 60.0, p 80.0 -> 76.0) -> stop (sensor fault latched)`.
   (A no-flow result would show unchanged pressure with `(no flow)` and no latch.)
-  This guard covers both the coarse drive loop and the fine-pulse phase (fine bursts accumulate actual
-  valve-open time per direction until the 500 ms response window is reached; direction changes re-arm
-  the baseline; a fine stall after `FINE_PULSE_MAX_TRIES` uses the same pressure/no-flow classification
-  only once the accumulated open time reaches the guard window, and always stops the routine).
+  This guard covers both the coarse drive loop and the fine-pulse phase. Fine bursts are short, so each
+  wheel also keeps a cross-call blind open-time budget: once 500 ms of fine open time in one direction has
+  not produced 1 % of progress, the routine stops and latches (and undoes a vent) only if pressure proves
+  flow; otherwise it stops with no latch. The budget resets on 1 % progress, direction change or a >= 2 %
+  jump. A fine stall below the budget only stops the routine without latching or undoing.
   `HEIGHT_VALVE_GUARD_MS=0` disables all guard paths (coarse, fine open-time, fine stall/undo).
   A trip in either phase also ends the routine's final cross-corner recheck rounds
   (`heightGuardTripped`) so the same routine cannot re-enter the fine phase and vent again.
@@ -231,7 +240,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 | `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged; 0 disables all guard paths (coarse/fine/fine-stall) |
 | `HEIGHT_VALVE_GUARD_MIN_DELTA` | 0.15 % | minimum height movement in the commanded direction within the guard window |
 | `HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA` | 1.0 psi | expected-direction bag pressure movement that proves air flowed despite no height response (latches sensor fault) |
-| `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` | 1.0 % | raw height change that clears a latched sensor fault (while idle) |
+| `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` | 1.0 % | raw height change (held 2 s while idle) that clears a latched sensor fault |
+| `HEIGHT_VALVE_GUARD_LIFT_MS` | 3000 ms | max lift-off time for a fill starting at/below max(min ride, 10 %) |
 
 ## Integration points
 
@@ -243,8 +253,9 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   that could vent but keeps running/pending protective min-ride fills and automatic fills that are air-up
   only (`onlyAirUp`, including bridgeless fill-only leveling); pending automatic goals not kept are
   discarded. A min-ride Protective fill preempts a conflicting non-protective automatic goal (cancels it,
-  closes valves, then starts the air-up-only fill). Explicit user goals may cancel and queue behind an
-  active routine.
+  closes valves, then starts the air-up-only fill). Explicit user goals cancel any running routine (even if
+  the new target equals the current reading) and queue behind it; a cancelled routine skips the exit
+  barrier so queued goals start at once.
 - Transitions: disabling height hold (maintain-pressure off / safety mode / mode off) cancels height-hold
   goals; disabling maintain-pressure/sensorless cancels their in-flight automatic goals; safety mode cancels
   all automatic goals. Changing `heightSensorMode` cancels ALL active/pending goals (including User) before
@@ -266,8 +277,11 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   down while OFF or on missing/untrusted data and **requires the CAN bridge**. It never preempts a
   Protective min-ride fill or explicit User goal: it cancels non-protective height-hold automatic work,
   waits while any wheel routine is active, and keeps the request pending/retries every 1.5 s until every
-  wheel's goal is issued or already at target (per-wheel refusals like a latched sensor fault keep it
-  pending). Any valid explicit user preset/air-out load clears the pending rise-on-start request (a
+  wheel's goal is issued or already at target; a wheel that already accepted is never re-issued, and the
+  retry only cancels height-hold work on wheels not yet issued (so a refusing wheel cannot make the retry
+  fight twist). After 40 eligible attempts (~60 s) it gives up and leaves height hold in charge. The
+  pending flag is re-checked under the preset lock, so a concurrent user preset always wins. Any valid
+  explicit user preset/air-out load clears the pending rise-on-start request (a
   malformed preset index is ignored). With
   `ENABLE_CAN_BRIDGE 0` it loads the preset immediately at boot like upstream `main`.
 - `Wheel::heightsensorlessLevelling()`: returns early when OFF (`!isVehicleInUse()`) as well as during
@@ -276,13 +290,16 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   false until the first debounced ACC/vehicle-on sample (no boot-window compressor start). Six-valve
   builds pause the compressor before an exhaust move (only when `ENABLE_CAN_BRIDGE 1`; flag 0 uses the
   legacy path).
-- `RF presets`: gated on `isVehicleInUse()` (no RF actuation while OFF).
+- `RF presets`: gated on `isVehicleInUse()` (no RF actuation while OFF). Once a CAN bridge has been
+  seen, RF and pressure-mode sensorless also require live CAN parked evidence (awake, valid gear P, valid
+  speed <= 0.2 m/s) instead of the e-brake/vehicle-off heuristic; e-brake engage now needs a continuous
+  2 s LOW run and releases on the first HIGH.
 - `task_heightHold` (`tasks.cpp`): calls `heightHoldLoop()` every 200 ms; `s_logic` is mutex-protected
   (`heightHoldSetup()` creates the mutex before tasks start).
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **91/91** height-hold checks over 23
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **94/94** height-hold checks over 24
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks and **8/8** profile-index bounds checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
@@ -306,8 +323,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 - Height hold works without a bridge **fill-only** (CAUTION: fill below target, never auto vent); speed
   evidence from the CAN bridge is required for automatic venting, twist adoption, driving hold, and
   `riseOnStart`.
-- No known coarse-phase guard gap; fine-pulse bursts use the same guard over accumulated open time and
-  are additionally bounded by `FINE_PULSE_MAX_TRIES` / burst sizing.
+- Coarse guard covers start-up lag (lift-off window) and move-then-freeze; fine pulses use the per-wheel
+  cross-call blind budget described above.
 - Twist is measured only at arrival/wake or after a stop; a diagonal change while already parked is
   treated as load/leak/high, not re-adopted as new terrain.
 - Pressure is used qualitatively only (rise vs not rising), no calibrated force model.

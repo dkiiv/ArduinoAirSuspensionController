@@ -180,7 +180,7 @@ void setup_tasks()
         xTaskCreate(
             task_wheel,
             "Wheel Task",
-            512 * 5,
+            512 * 8,
             getWheel(i),
             1000,
             NULL);
@@ -200,7 +200,7 @@ void setup_tasks()
     xTaskCreate(
         task_heightHold,
         "Height Hold",
-        512 * 6,
+        512 * 8,
         NULL,
         1000,
         NULL);

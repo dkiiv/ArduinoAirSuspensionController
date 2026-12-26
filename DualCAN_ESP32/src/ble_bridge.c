@@ -78,6 +78,7 @@ static void reset_link(void)
 }
 
 static void start_scan(void);
+static void start_connect(void);
 static void start_disc_svc(void);
 static void send_auth(void);
 static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, const struct ble_gatt_svc *svc, void *arg);
@@ -176,16 +177,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (s.state == BB_SCANNING)
         {
             if (s.have_peer)
-            {
-                s.state = BB_CONNECTING;
-                s.state_since_ms = now_ms();
-                int rc = ble_gap_connect(s.own_addr_type, &s.peer, 10000, NULL, gap_event_cb, NULL);
-                if (rc != 0)
-                {
-                    ESP_LOGW(TAG, "ble_gap_connect rc=%d", rc);
-                    reset_link();
-                }
-            }
+                start_connect(); // an explicit cancel does not emit DISC_COMPLETE; cover both paths
             else
             {
                 s.state = BB_IDLE;
@@ -257,6 +249,23 @@ static bool adv_matches(const struct ble_hs_adv_fields *f)
     return false;
 }
 
+// Begin connecting to the peer recorded by the scan. ble_gap_disc_cancel() does NOT emit
+// BLE_GAP_EVENT_DISC_COMPLETE (NimBLE resets the master state silently), so the connect must be
+// issued right here; waiting for that event left the bridge scanning forever.
+static void start_connect(void)
+{
+    if (!s.have_peer)
+        return;
+    s.state = BB_CONNECTING;
+    s.state_since_ms = now_ms();
+    int rc = ble_gap_connect(s.own_addr_type, &s.peer, 10000, NULL, gap_event_cb, NULL);
+    if (rc != 0)
+    {
+        ESP_LOGW(TAG, "ble_gap_connect rc=%d", rc);
+        reset_link();
+    }
+}
+
 static int scan_event_cb(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
@@ -270,7 +279,10 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg)
             s.have_peer = true;
             ESP_LOGI(TAG, "found manifold %02X:%02X:%02X:%02X:%02X:%02X rssi=%d", s.peer.val[5], s.peer.val[4],
                      s.peer.val[3], s.peer.val[2], s.peer.val[1], s.peer.val[0], event->disc.rssi);
-            ble_gap_disc_cancel();
+            if (ble_gap_disc_cancel() == 0)
+                start_connect(); // scanning is fully aborted on success: connect now
+            else
+                s.state = BB_IDLE; // cancel failed; DISC_COMPLETE (if any) or the retry timer recovers
         }
     }
     else if (event->type == BLE_GAP_EVENT_DISC_COMPLETE)
@@ -499,6 +511,14 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
     // state timeouts
     switch (s.state)
     {
+    case BB_SCANNING:
+        if ((uint32_t)(t_ms - s.state_since_ms) > 8000) // scan is 6 s; recover if no result/cancel landed
+        {
+            ESP_LOGW(TAG, "scan timeout -> restart");
+            ble_gap_disc_cancel();
+            reset_link();
+        }
+        break;
     case BB_CONNECTING:
         if ((uint32_t)(t_ms - s.state_since_ms) > 9000)
         {

@@ -37,6 +37,7 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
         char *q = strchr(p, '"');
         if (!q)
             break;
+        const char *text_start = p;
         size_t len = (size_t)(q - p);
         if (len >= DBC_VAL_TEXT_MAX)
             len = DBC_VAL_TEXT_MAX - 1;
@@ -53,8 +54,13 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
         else
             raw = (uint64_t)v;
 
-        if (strstr(text, "SNA"))
-            sig->sna_raw = raw;
+        { // search the untruncated text: a long "..._SNA" label must still mark SNA
+            bool sna = false;
+            for (const char *z = text_start; z + 3 <= q; z++)
+                if (z[0] == 'S' && z[1] == 'N' && z[2] == 'A') { sna = true; break; }
+            if (sna)
+                sig->sna_raw = raw;
+        }
         if (sig->val_count < DBC_VAL_MAX)
         {
             sig->val_raw[sig->val_count] = raw;
@@ -95,8 +101,15 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
 
     while (fgets(line, sizeof(line), f))
     {
+        bool cut = !strchr(line, '\n') && !feof(f);
+        if (cut)
+        {
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n')
+                ;
+        }
         // DBC keywords start in column 0 (SG_ lines are indented)
-        if (strncmp(line, "BO_ ", 4) == 0)
+        if (strncmp(line, "BO_", 3) == 0 && isspace((unsigned char)line[3]))
         {
             unsigned id = 0, dlc = 0;
             char mname[96] = {0};
@@ -199,6 +212,13 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
             {
                 if (out[i].found && out[i].msg_id == (uint32_t)id && strcmp(out[i].name, name) == 0)
                 {
+                    if (cut)
+                    {
+                        if (err && errlen)
+                            snprintf(err, errlen, "VAL_ line too long for %s", name);
+                        fclose(f);
+                        return -1;
+                    }
                     parse_val_pairs(p, &out[i]);
                     break;
                 }

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #define PI_D 3.14159265358979323846
+#define SAMPLE_MAX_AGE_MS 700u // leaves 300 ms of the manifold 1000 ms freshness budget for report cadence
 
 void vehicle_state_init(vehicle_state_t *s, const car_profile_t *prof)
 {
@@ -47,7 +48,7 @@ static bool fresh(const vehicle_state_t *s, int idx, uint32_t now_ms, double *v)
 {
     if (idx < 0 || idx >= CP_SIG_COUNT || !s->have[idx])
         return false;
-    if ((uint32_t)(now_ms - s->at_ms[idx]) > VS_SIGNAL_STALE_MS)
+    if ((uint32_t)(now_ms - s->at_ms[idx]) > SAMPLE_MAX_AGE_MS)
         return false;
     if (v)
         *v = s->value[idx];
@@ -88,9 +89,9 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
     double speed_ms = 0.0, steer_deg = 0.0;
 
     double v;
-    if (fresh(s, p->idx_speed, now_ms, &v) && v >= 0.0)
+    if (fresh(s, p->idx_speed, now_ms, &v) && v * (double)p->speed_to_ms >= -0.14)
     {
-        const double ms = v * (double)p->speed_to_ms;
+        const double ms = fmax(0.0, v * (double)p->speed_to_ms); // small negative noise / reverse -> 0
         if (ms >= 0.0 && ms <= 150.0)
         {
             out->flags |= CAN_REPORT_FLAG_SPEED_VALID;

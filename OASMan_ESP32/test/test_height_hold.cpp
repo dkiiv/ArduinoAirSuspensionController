@@ -826,6 +826,44 @@ static void test_stop_pause_hysteresis(void)
     check(p.last.want[0], "correction resumes above drive threshold");
 }
 
+static void test_floor_and_caution_twist(void)
+{
+    printf("floor clamp + stale twist cleared on CAUTION\n");
+    // Preset below min ride (0 %, min ride 20): the hold must never target/vent below the floor.
+    Sim s;
+    for (int i = 0; i < HH_CORNERS; i++)
+        s.in.targetPreset[i] = 0.0f;
+    bool belowFloor = false, sawWant = false;
+    for (int k = 0; k < 30; k++)
+    {
+        s.tick();
+        for (int i = 0; i < HH_CORNERS; i++)
+            if (s.last.want[i])
+            {
+                sawWant = true;
+                if (s.last.goal[i] < 21)
+                    belowFloor = true;
+            }
+    }
+    check(sawWant && !belowFloor, "below-floor preset: all goals clamped to min ride + 1 (no vent cycle)");
+
+    // Twist accepted at spot A must not survive a CAUTION gap (car may have moved): re-measured flat.
+    Sim t;
+    driveToParkOnTwist(t);
+    check(t.logic.twistValid() && near(t.logic.twist(), -5.0f), "twist accepted at spot A");
+    t.in.canCaution = true;
+    t.in.speedValid = false;
+    for (int i = 0; i < HH_CORNERS; i++)
+        t.in.height[i] = 50.0f; // flat spot B
+    t.run(20);
+    t.in.canCaution = false;
+    t.in.speedValid = true;
+    t.in.speedMs = 0.0f;
+    t.run(20);
+    check(!t.logic.twistValid() && t.last.goal[0] == 50 && t.last.goal[1] == 50,
+          "after CAUTION: stale twist dropped, flat targets re-measured");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -860,6 +898,7 @@ int main(void)
     test_twist_off_on_and_creep();
     test_stop_timer_hysteresis();
     test_stop_pause_hysteresis();
+    test_floor_and_caution_twist();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
