@@ -276,7 +276,7 @@ SaveData _SaveData;
 void beginSaveData()
 {
     _SaveData.unitsMode.load("units", UNITS_MODE::PSI);
-    _SaveData.blePasskey.load("blePasskey", 202777);
+    _SaveData.blePasskey.load("blePasskey", BLE_PASSKEY); // was: 202777
     _SaveData.screenDimTimeM.load("screenDimTimeM", 3);
     _SaveData.updateMode.load("updateMode", false);
     _SaveData.wifiSSID.loadString("wifiSSID", "");
