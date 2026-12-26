@@ -1,4 +1,11 @@
 #include "ble.h"
+#include <user_defines.h>
+#include <CanBridgeProtocol.h>
+#include <VehicleStatus.h>
+#include "../vehicleSignals.h"
+#include "../heightHold.h"
+#include "../stance.h"
+#include "../components/profile_index.h"
 
 #define ble2_new
 #ifdef ble2_new
@@ -111,13 +118,27 @@ static uint8_t rest_characteristic_data[BTOAS_PACKET_SIZE];
 static uint8_t valve_control_characteristic_data[4]; // 32-bit value
 
 std::set<hci_con_handle_t> authedClients;
+std::set<hci_con_handle_t> canBridgeClients; // authenticated with the CAN-bridge role: not phone/UI clients
 bool isAuthed(hci_con_handle_t conn_id)
 {
     return std::find(authedClients.begin(), authedClients.end(), conn_id) != authedClients.end();
 }
+bool isCanBridge(hci_con_handle_t conn_id)
+{
+    return std::find(canBridgeClients.begin(), canBridgeClients.end(), conn_id) != canBridgeClients.end();
+}
 void addAuthed(hci_con_handle_t conn_id)
 {
     authedClients.insert(conn_id);
+}
+static void releaseBleHeldValves(hci_con_handle_t conn_id);
+void addCanBridge(hci_con_handle_t conn_id)
+{
+    // A UI handle that re-authenticates as the bridge keeps no actuation rights: release what it held.
+    releaseBleHeldValves(conn_id);
+    canBridgeClients.insert(conn_id);
+    vehicleSignalsSetBridgeConnected(true);
+    Serial.printf("CAN bridge authenticated on handle %i (excluded from BLE client count)\n", conn_id);
 }
 
 __attribute__((noinline))   // This is to prevent LTO from trying to inline this function and realizing that authedClients is never called from the same thread (explained below) and defaulting it to constant 0.
@@ -125,7 +146,8 @@ __attribute__((noinline))   // This is to prevent LTO from trying to inline this
                             // The reason this exists is because this is technically not a thread safe usage, but the risk is very low on the .size() call (no crash risk, just plus or minus 1 of the actual value in an edge case, and it's only compared to 0 in a sample of 5 so it is basically zero risk when used in that case).
 int getBLEConnectedClientCount()
 {
-    return authedClients.size();
+    const int n = (int)authedClients.size() - (int)canBridgeClients.size(); // the CAN bridge is not a phone/UI client
+    return n > 0 ? n : 0;
 }
 
 // code for checking if a client auth times out
@@ -186,6 +208,15 @@ void removeAuthed(hci_con_handle_t conn_id)
         index = std::find(authedClients.begin(), authedClients.end(), conn_id);
     }
 
+    if (isCanBridge(conn_id))
+    {
+        canBridgeClients.erase(conn_id);
+        vehicleSignalsSetBridgeConnected(!canBridgeClients.empty());
+        if (canBridgeClients.empty())
+            vehicleSignalsOnBridgeDisconnect(millis());
+        Serial.printf("CAN bridge disconnected (handle %i)\n", conn_id);
+    }
+
     // now remove it from the security check part
     std::vector<ClientTime>::iterator iter;
     for (iter = connectedClientTimer.begin(); iter != connectedClientTimer.end();)
@@ -205,6 +236,11 @@ void removeAuthed(hci_con_handle_t conn_id)
 // ATT read callback
 static uint16_t att_read_callback(hci_con_handle_t con_handle, uint16_t att_handle, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
 {
+    // Characteristic values are only readable by an authenticated client: the REST buffer holds the last
+    // packet (an auth request carries the passkey and the bridge key).
+    if ((att_handle == status_characteristic_value_handle || att_handle == rest_characteristic_value_handle ||
+         att_handle == valve_control_characteristic_value_handle) && !isAuthed(con_handle))
+        return ATT_ERROR_READ_NOT_PERMITTED;
     if (att_handle == status_characteristic_value_handle)
     {
         return att_read_callback_handle_blob(status_characteristic_data, sizeof(status_characteristic_data), offset, buffer, buffer_size);
@@ -237,16 +273,17 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet);
 // Last valve bitset written over the VALVECONTROL characteristic. File scope (was: a
 // static local inside att_write_callback) so the disconnect handler can release it.
 static unsigned int valveTableValues = 0;
+static hci_con_handle_t valveTableOwner = HCI_CON_HANDLE_INVALID;
 
 // Safety: a client can drop (out of range, app killed, battery dead) while it is still
 // holding a valve open, and nothing would ever write the closing bitset - leaving that
 // solenoid energized indefinitely. On any disconnect, force the bitset back to 0 and
 // close whatever it had open.
-static void releaseBleHeldValves()
+static void releaseBleHeldValves(hci_con_handle_t conn_id)
 {
-    if (valveTableValues == 0)
+    if (valveTableValues == 0 || valveTableOwner != conn_id)
     {
-        return;
+        return; // only the client that wrote the bitset can release it (a stranger/bridge disconnect must not)
     }
 
     Serial.printf("Client disconnected with valve bitset %u still open, closing all\n", valveTableValues);
@@ -260,6 +297,7 @@ static void releaseBleHeldValves()
         }
     }
     valveTableValues = 0;
+    valveTableOwner = HCI_CON_HANDLE_INVALID;
 }
 
 // ATT write callback
@@ -267,19 +305,28 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
 {
     if (att_handle == rest_characteristic_value_handle)
     {
-        if (buffer_size == 0)
+        if (buffer_size > BTOAS_PACKET_SIZE || buffer_size == 0)
         {
-            return 0;
+            return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
 
-        // Zero-fill before parsing: clients may write fewer than BTOAS_PACKET_SIZE
-        // bytes; unset args (especially setValues) must not read stack garbage.
+        // BTOas binary packets are fixed 104 bytes. Reject short writes EXCEPT the two legacy
+        // string commands the mobile app still sends as short raw writes (BROADCASTNAME,
+        // UPDATESTATUSREQUEST): zero-pad only those; reject every other short write (truncated
+        // auth / CANREPORT must not be zero-padded and parsed as a full packet).
         static BTOasPacket rxRestPacket;
         memset(&rxRestPacket, 0, sizeof(rxRestPacket));
-        const uint16_t copyLen =
-            buffer_size < BTOAS_PACKET_SIZE ? buffer_size : BTOAS_PACKET_SIZE;
+        const uint16_t copyLen = buffer_size < BTOAS_PACKET_SIZE ? buffer_size : BTOAS_PACKET_SIZE;
         memcpy(&rxRestPacket, buffer, copyLen);
-        rxRestPacket.dump();
+        if (copyLen < BTOAS_PACKET_SIZE &&
+            (copyLen < 4 || (rxRestPacket.cmd != BTOasIdentifier::BROADCASTNAME &&
+                             rxRestPacket.cmd != BTOasIdentifier::UPDATESTATUSREQUEST)))
+        {
+            log_i("REST write rejected: short length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
+            return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
+        }
+        if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
+            rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
         if (isAuthed(con_handle))
         {
             runReceivedPacket(con_handle, &rxRestPacket);
@@ -294,8 +341,48 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 // AUTH REQUEST
                 if (ap->getBlePasskey() == getblePasskey())
                 {
+#if ENABLE_CAN_BRIDGE
+                    const bool wantsBridge =
+                        rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i == CAN_BRIDGE_ROLE_CAN_BRIDGE;
+                    uint32_t bridgeKey = 0;
+                    {
+                        const unsigned char *a = &rxRestPacket.args[CAN_BRIDGE_KEY_OFFSET_IN_ARGS];
+                        bridgeKey = (uint32_t)a[0] | ((uint32_t)a[1] << 8) | ((uint32_t)a[2] << 16) |
+                                    ((uint32_t)a[3] << 24);
+                    }
+                    const uint32_t configuredBridgeKey = (uint32_t)CAN_BRIDGE_AUTH_KEY;
+                    const bool bridgeKeyProvisioned =
+                        CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING ||
+                        (configuredBridgeKey != (uint32_t)CAN_BRIDGE_DEFAULT_KEY && configuredBridgeKey != 0);
+                    bool anotherBridgeConnected = false;
+                    for (hci_con_handle_t h : canBridgeClients)
+                    {
+                        if (h != con_handle)
+                            anotherBridgeConnected = true;
+                    }
+                    if (wantsBridge &&
+                        (bridgeKey != configuredBridgeKey || !bridgeKeyProvisioned || anotherBridgeConnected))
+                    {
+                        // Bridge role requires the dedicated bridge key (separate from the UI passkey),
+                        // a non-default per-vehicle key (unless deliberate setup mode), and is single-client
+                        // (the already-connected bridge handle may re-authenticate itself).
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
+                        Serial.println("CAN bridge auth rejected: key mismatch/default or bridge already connected");
+                    }
+                    else
+                    {
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
+                        addAuthed(con_handle);
+                        if (wantsBridge)
+                        {
+                            addCanBridge(con_handle);
+                        }
+                    }
+#else
+                    // Optional CAN-bridge feature disabled: normal upstream UI auth only.
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
                     addAuthed(con_handle);
+#endif
                 }
                 else
                 {
@@ -311,7 +398,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
 
     if (att_handle == valve_control_characteristic_value_handle)
     {
-        if (isAuthed(con_handle))
+        // Bridge role is least-privilege: CANREPORT/auth only; never direct valve writes.
+        if (isAuthed(con_handle) && !isCanBridge(con_handle))
         {
             // for some reason some devices send less than the 4 bytes required for this (notably, only 1 byte gets sent from the mobile app). So this little trick gets us into a 4 byte buffer safely
             uint8_t valveControlBittsetArr[4] = {0};
@@ -341,6 +429,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 }
             }
             valveTableValues = valveControlBittset;
+            valveTableOwner = valveControlBittset ? con_handle : HCI_CON_HANDLE_INVALID;
         }
         return 0;
     }
@@ -425,7 +514,7 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
         log_i("Client disconnected!");
         removeAuthed(hci_event_disconnection_complete_get_connection_handle(packet));
         // don't leave a valve open because the client disconnected mid-hold
-        releaseBleHeldValves();
+        releaseBleHeldValves(hci_event_disconnection_complete_get_connection_handle(packet));
         gap_advertisements_enable(1);
         break;
 
@@ -454,24 +543,38 @@ static void hci_event_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
 #include "btstack.h"
 
 static std::vector<uint8_t> adv_data;
+static String s_localName; // BTstack keeps the pointer passed to gap_set_local_name
 void generateAdvData(String name)
 {
-    static bool advDataGenerated = false;
-    if (advDataGenerated)
-        return;
-    advDataGenerated = true;
-
-    uint8_t nameLength = name.length();
-    if (nameLength > 8)
-        nameLength = 8;
+    adv_data.clear();
+    // Advertisement local-name field is bounded by the manifold BLE name limit (<= 8 chars; see
+    // CAN_BRIDGE_BLE_NAME_MAX). Truncate defensively so the AD structure lengths always match the
+    // bytes appended (a longer name used to corrupt the following UUID AD structure).
+    String advName = name;
+    if (advName.length() > CAN_BRIDGE_BLE_NAME_MAX)
+        advName = advName.substring(0, CAN_BRIDGE_BLE_NAME_MAX);
+    uint8_t nameLength = advName.length();
 
     adv_data.insert(adv_data.end(), {2, BLUETOOTH_DATA_TYPE_FLAGS, APP_AD_FLAGS});
     adv_data.insert(adv_data.end(), {(uint8_t)(nameLength + 1), BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME});
-    for (uint8_t c : name)
+    for (uint8_t c : advName)
     {
         adv_data.push_back(c);
     }
     adv_data.insert(adv_data.end(), {17, BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS, 0xf0, 0x25, 0xb6, 0x15, 0x3d, 0x3e, 0xb2, 0x9e, 0x91, 0x44, 0xb4, 0xd3, 0xc8, 0x25, 0x94, 0x67}); // 128-bit Service UUIDs (complete list)
+}
+
+// Rebuild and re-apply the advertisement (local name + OASMan 128-bit service UUID). Needed when
+// the BLE name is changed via BROADCASTNAME so the bridge's exact-name scan sees the new name
+// without requiring a manifold reboot.
+static void refreshAdvData()
+{
+    gap_advertisements_enable(false);
+    s_localName = getbleName();
+    gap_set_local_name(s_localName.c_str());
+    generateAdvData(getbleName());
+    gap_advertisements_set_data(adv_data.size(), adv_data.data());
+    gap_advertisements_enable(true);
 }
 
 void ble_setup()
@@ -485,7 +588,8 @@ void ble_setup()
 
     // Set device name
     // Update GAP local name (used by GATT Device Name characteristic)
-    gap_set_local_name(getbleName().c_str());
+    s_localName = getbleName();
+    gap_set_local_name(s_localName.c_str());
     gap_discoverable_control(1);
 
     gap_set_max_number_peripheral_connections(MAX_CONNECTIONS);
@@ -502,11 +606,7 @@ void ble_setup()
 
     gap_advertisements_set_params(adv_int_min, adv_int_max, adv_type, 0, null_addr, 0x07, 0x00);
 
-    generateAdvData(getbleName());
-
-    // Apply adv data
-    gap_advertisements_set_data(adv_data.size(), adv_data.data());
-    gap_advertisements_enable(true);
+    refreshAdvData();
 
     // Initialize characteristic data
     IdlePacket idlepacket;
@@ -596,6 +696,8 @@ void ble_notify()
             ConfigValuesPacket cfgPkt = buildCurrentConfigValuesPacket();
             for (hci_con_handle_t handle : authedClients)
             {
+                if (isCanBridge(handle))
+                    continue; // bridge role is auth + CANREPORT only; no config traffic
                 packetMover::sendRestPacket(&cfgPkt, handle);
             }
         }
@@ -644,10 +746,29 @@ void ble_notify()
 
         StatusPacket statusPacket(getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(), getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue(), getCompressor()->getTankPressure(), statusBittset, AIPercentage);
 
+        VehicleStatus vehicle = {};
+        VehicleSignals signals = {};
+        if (vehicleSignalsGet(signals))
+        {
+            vehicle.fresh = true;
+            vehicle.awake = signals.awake;
+            vehicle.speedValid = signals.speedValid;
+            vehicle.speedMs = signals.speedMs;
+            vehicle.gearValid = signals.gearValid;
+            vehicle.gear = signals.gear;
+            vehicle.ageMs = signals.ageMs;
+        }
+        vehicle.canCaution = vehicleSignalsCanCaution();
+        vehicle.presetIndex = getActiveProfileIndex();
+        vehicle.stance = stanceGet();
+        encodeVehicleStatus(statusPacket.args, vehicle);
+
         memcpy(status_characteristic_data, statusPacket.tx(), BTOAS_PACKET_SIZE);
 
         for (hci_con_handle_t handle : authedClients)
         {
+            if (isCanBridge(handle))
+                continue; // the bridge only consumes REST (auth + CANREPORT); no 4 Hz status stream to it
             att_server_notify_SAFE(handle, status_characteristic_value_handle, status_characteristic_data, BTOAS_PACKET_SIZE);
             delay(10); // need a delay here or it only sends it to 1 client
         }
@@ -656,7 +777,19 @@ void ble_notify()
 
 void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
 {
-    notifyKeepAlive();
+    // Least-privilege bridge role: an authenticated CAN bridge may send ONLY CANREPORT (auth is
+    // handled by the write callback). Ignore every UI/actuation/config/valve command from it.
+    if (isCanBridge(con_handle) && packet->cmd != BTOasIdentifier::CANREPORT)
+    {
+        Serial.printf("Ignoring cmd %u from CAN bridge handle %i (bridge role is CANREPORT-only)\n",
+                      (unsigned)packet->cmd, con_handle);
+        return;
+    }
+    // UI commands keep the device alive here. Bridge CANREPORT never refreshes the shutdown timer;
+    // stale/frozen bridge traffic must not hold the device on, and vehicle-on/awake is handled by
+    // vehicleSignals/accessoryWireLoop instead.
+    if (!isCanBridge(con_handle))
+        notifyKeepAlive();
     switch (packet->cmd)
     {
     case BTOasIdentifier::IDLE:
@@ -665,18 +798,35 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         break;
     case BTOasIdentifier::MESSAGE: // ignore from server
         break;
-    case BTOasIdentifier::SAVECURRENTPRESSURESTOPROFILE: // add if (profileIndex > MAX_PROFILE_COUNT)
+    case BTOasIdentifier::SAVECURRENTPRESSURESTOPROFILE:
+    {
+        const int idx = ((SaveCurrentPressuresToProfilePacket *)packet)->getProfileIndex();
+        if (!profileIndexValid(idx, MAX_PROFILE_COUNT))
+        {
+            Serial.printf("Rejected save profile index %i (must be 0..%u)\n", idx, (unsigned)(MAX_PROFILE_COUNT - 1));
+            break;
+        }
         Serial.println("Calling Save Current Pressures To Profile!");
-        savePressuresToProfile(((SaveCurrentPressuresToProfilePacket *)packet)->getProfileIndex(), getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(), getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(), getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue());
+        savePressuresToProfile((byte)idx, getWheel(WHEEL_FRONT_PASSENGER)->getSelectedInputValue(),
+                               getWheel(WHEEL_REAR_PASSENGER)->getSelectedInputValue(),
+                               getWheel(WHEEL_FRONT_DRIVER)->getSelectedInputValue(),
+                               getWheel(WHEEL_REAR_DRIVER)->getSelectedInputValue());
         break;
+    }
     case BTOasIdentifier::AIRUPQUICK:
         // load profile then air up. This is the main method for air up on the controller
         Serial.println("Calling air up quick!");
         loadProfileAirUp(((AirupQuickPacket *)packet)->getProfileIndex());
         break;
     case BTOasIdentifier::BASEPROFILE:
-        setbaseProfile(((BaseProfilePacket *)packet)->getProfileIndex());
+    {
+        const int idx = ((BaseProfilePacket *)packet)->getProfileIndex();
+        if (profileIndexValid(idx, MAX_PROFILE_COUNT))
+            setbaseProfile((byte)idx);
+        else
+            Serial.printf("Rejected base profile index %i (must be 0..%u)\n", idx, (unsigned)(MAX_PROFILE_COUNT - 1));
         break;
+    }
     case BTOasIdentifier::DETECTPRESSURESENSORS:
         setlearnPressureSensors(true);
         setinternalReboot(true);
@@ -707,8 +857,11 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         break;
     case BTOasIdentifier::PRESETREPORT:
     {
-        ProfileRaw p = readProfile(((PresetPacket *)packet)->getProfile());
-        PresetPacket presetPacket(((PresetPacket *)packet)->getProfile(), p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER], p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]);
+        const int presetIdx = ((PresetPacket *)packet)->getProfile();
+        if (!profileIndexValid(presetIdx, MAX_PROFILE_COUNT))
+            break;
+        ProfileRaw p = readProfile((byte)presetIdx);
+        PresetPacket presetPacket(presetIdx, p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER], p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]);
         packetMover::sendRestPacket(&presetPacket, con_handle);
         presetPacket.dump();
 
@@ -738,7 +891,16 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
 #if ENABLE_AIR_OUT_ON_SHUTOFF
             setairOutOnShutoff((flags & (1 << ConfigFlagsBit::CONFIG_AIR_OUT_ON_SHUTOFF)) != 0);
 #endif
-            setheightSensorMode((flags & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0);
+            const bool newHeightSensorMode = (flags & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0;
+#if ENABLE_CAN_BRIDGE
+            if (newHeightSensorMode != getheightSensorMode())
+            {
+                // PSI <-> height % units change: cancel ALL active/pending goals (including User)
+                // before switching so a stored target is never reinterpreted in the other unit.
+                heightHoldCancelAllGoals();
+            }
+#endif
+            setheightSensorMode(newHeightSensorMode);
             setsafetyMode((flags & (1 << ConfigFlagsBit::CONFIG_SAFETY_MODE)) != 0);
             saveAuxillaryOutputPreference(*recpkt->_auxillaryOutputConfig());
 
@@ -769,6 +931,8 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
             // if we changes values, update all the connected clients
             for (hci_con_handle_t handle : authedClients)
             {
+                if (isCanBridge(handle))
+                    continue; // bridge role is auth + CANREPORT only; no config traffic
                 packetMover::sendRestPacket(&pkt, handle);
             }
         } else {
@@ -789,12 +953,29 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         }
         break;
     case BTOasIdentifier::BROADCASTNAME:
-
-        if (((BroadcastNamePacket *)packet)->getBroadcastName() != getbleName())
         {
-            setbleName(((BroadcastNamePacket *)packet)->getBroadcastName());
-            Serial.print("new broacast name:");
-            Serial.println(getbleName());
+            // getBroadcastName() treats args as a C string; a 104-byte packet full of non-NUL
+            // bytes would read past the struct. Require a NUL inside args first.
+            if (!memchr(packet->args, '\0', sizeof(packet->args)))
+            {
+                Serial.println("Rejected BLE broadcast name (no terminator)");
+                break;
+            }
+            String requestedName = ((BroadcastNamePacket *)packet)->getBroadcastName();
+#if ENABLE_CAN_BRIDGE
+            if (!can_bridge_ble_name_valid(requestedName.c_str()))
+            {
+                Serial.printf("Rejected BLE broadcast name (must be 1..%u chars)\n", (unsigned)CAN_BRIDGE_BLE_NAME_MAX);
+                break;
+            }
+#endif
+            if (requestedName != getbleName())
+            {
+                setbleName(requestedName);
+                refreshAdvData();
+                Serial.print("new broadcast name:");
+                Serial.println(getbleName());
+            }
         }
         break;
     case BTOasIdentifier::BP32PKT:
@@ -920,6 +1101,38 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
             case HEIGHT_CAL_MIN_RIDE_HEIGHT:
                 setheightCalMinRide(i, getWheel(i)->getSelectedInputValue());
                 break;
+            }
+        }
+        break;
+    }
+    case BTOasIdentifier::STANCECMD:
+    {
+        StanceCommandPacket *sp = (StanceCommandPacket *)packet;
+        stanceRequest(sp->getStance(), sp->getOn());
+        break;
+    }
+    case BTOasIdentifier::CANREPORT:
+    {
+        if (isCanBridge(con_handle))
+        {
+            can_bridge_report_t r;
+            if (can_bridge_decode_report((const uint8_t *)packet, BTOAS_PACKET_SIZE, &r))
+            {
+                vehicleSignalsOnReport(r, millis());
+                static uint32_t s_lastVehLogMs = 0;
+                const uint32_t now = millis();
+                if ((uint32_t)(now - s_lastVehLogMs) >= 1000u)
+                {
+                    s_lastVehLogMs = now;
+                    VehicleSignals v = {};
+                    const bool fresh = vehicleSignalsGet(v);
+                    Serial.printf("VEH fresh=%d bridge=%d caution=%d awake=%d bus0=%d bus1=%d spd=%.2f%s gear=%u%s steer=%.1f%s age=%lu\n",
+                                  fresh ? 1 : 0, vehicleSignalsBridgeConnected() ? 1 : 0,
+                                  vehicleSignalsCanCaution() ? 1 : 0, v.awake ? 1 : 0, v.bus0Alive ? 1 : 0,
+                                  v.bus1Alive ? 1 : 0, (double)v.speedMs, v.speedValid ? "" : "(invalid)", v.gear,
+                                  v.gearValid ? "" : "(invalid)", (double)v.steerDeg,
+                                  v.steerValid ? "" : "(invalid)", (unsigned long)v.ageMs);
+                }
             }
         }
         break;

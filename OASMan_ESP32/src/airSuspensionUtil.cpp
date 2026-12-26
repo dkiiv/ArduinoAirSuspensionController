@@ -1,7 +1,15 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
-
+#include "vehicleSignals.h"
+#include <math.h>
+#include <atomic>
+#include <mutex>
+#include "heightHold.h"
+#include "components/in_use_logic.h"
+#include "components/profile_index.h"
 #pragma region variables
+
+static void loadProfileAirOut(); // internal air-out command (defined near loadProfileAirUp)
 
 InputType *pressureInputs[5];
 Manifold *manifold;
@@ -123,7 +131,6 @@ void setupManifold()
 #if EBRAKE_WIRE_FUNCTIONALITY
 
 const int ebrakeSampleSize = AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE == true ? 2 : 20; // when normal ebrake on, use long sample of 20 samples (2 seconds). When doing double lock mode, only take 2 samples (100ms per sample) to make it a bit more snappy on time
-bool ebrakeHistory[ebrakeSampleSize];
 int ebrakeCounter = 0;
 bool ebrakeOn = false;
 
@@ -137,7 +144,9 @@ void ebrakeWireLoop()
 {
     // when e brake is not engaged, the 3.3v through the 10k resistor goes to the esp32. That means we get a high reading when ebrake is off. When ebrake is on, we get a low reading
     bool previousReading = ebrakeOn;
-    sampleReading(ebrakeOn, ebrakeWire->digitalRead() == LOW, ebrakeHistory, ebrakeCounter, ebrakeSampleSize);
+    // Engage after ebrakeSampleSize consecutive LOW samples; release on the first HIGH.
+    ebrakeCounter = ebrakeWire->digitalRead() == LOW ? (ebrakeCounter < ebrakeSampleSize ? ebrakeCounter + 1 : ebrakeSampleSize) : 0;
+    ebrakeOn = ebrakeCounter >= ebrakeSampleSize;
 
 #if ENABLE_AIR_OUT_ON_SHUTOFF
 #if AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE
@@ -156,7 +165,7 @@ void ebrakeWireLoop()
                     // check air out on shutoff enabled
                     if (getairOutOnShutoff())
                     {
-                        loadProfileAirUp(0); // packet 0 should be the lowest setting!
+                        loadProfileAirOut(); // packet 0 should be the lowest setting!
                     }
                 }
             }
@@ -244,6 +253,20 @@ bool isVehicleParked(bool dontTrustEBrakeAlone, bool requireBothAccAndEbrake_or_
 
 #pragma endregion
 
+// "Parked" for RF / sensorless: once a CAN bridge has been seen, only live CAN proves it.
+bool isParkedForRemote()
+{
+#if ENABLE_CAN_BRIDGE
+    if (vehicleSignalsBridgeSeenRecently(UINT32_MAX))
+    {
+        VehicleSignals v;
+        return vehicleSignalsGet(v) && v.awake && v.gearValid && v.gear == CAN_GEAR_P && v.speedValid &&
+               v.speedMs <= 0.2f;
+    }
+#endif
+    return isVehicleParked();
+}
+
 #pragma region wheel_functions
 
 bool isAnyWheelActive()
@@ -259,40 +282,149 @@ bool isAnyWheelActive()
 }
 
 // function renamed to 'bag stretch'
-static void initPressureGoalWithStretch(byte wheelNum, int goal)
+// Returns true if the wheel accepted the goal OR was already at the requested value (no motion
+// needed). Returns false when the wheel refused it (target out of range, height-sensor fault, an
+// automatic routine is running, or pressure mode cannot fill because the tank is lower than the bag).
+static bool initPressureGoalWithStretch(byte wheelNum, int goal, bool autoSource, bool twistAdjusted)
 {
     Wheel *w = getWheel(wheelNum);
+    if (twistAdjusted)
+    {
+        // Parked twist-adjusted explicit preset: tagged so a parked->driving transition cancels it
+        // and the flat driving target can take over.
+        return w->initPressureGoalTwisted(goal);
+    }
     int belowP = getAirUpBagStretchTriggerBelowPressure();
     int unroll = getAirUpBagStretchPressure();
     // the functionality of this feature was changed a bit from the original idea. I've kind of deemed the original idea of 'going past the pressure' kind of useless on it's own, as it's just going to make almost every time you go to a preset be inaccurate.
     // instead what this function will do is check if the current pressure is below the AirUpBagStretchTriggerBelowPressure, which by default is 40psi, and if it is, it will go to the AirUpBagStretchPressure pressure + goal first in order to stretch the bag out.
-    if (!getheightSensorMode() && // don't do this feature if height sensor mode is enabled
+    if (!autoSource && // automatic goals (rise-on-start) are single-stage and cancellable
+        !getheightSensorMode() && // don't do this feature if height sensor mode is enabled
         unroll > 0 && // unroll being 0 is functionally disabled
         //goal < unroll && // only run if the goal pressure is below stretch pressure, otherwise no need to stretch if it's already going past it // UPDATE: unroll is now just an addition to goal, so this check is unnecessary
         goal > w->getSelectedInputValue() && // only run if we are airing up
         w->getSelectedInputValue() < belowP) // only run if the current pressure is below the AirUpBagStretchTriggerBelowPressure
     {
-        w->initPressureGoal(goal + unroll, true, [w, goal]()
-                            { w->initPressureGoal(goal); }); //this could technically be initPressureGoalWithStretch (recursive) but with a chance of an infinite loop, so we will go straight to initPressureGoal for now unless we want to add more functionality and failsafe checks to initPressureGoalWithStretch in the future
+        return w->initPressureGoal(goal + unroll, true, [w, goal]()
+                                   { w->initPressureGoal(goal); }); //this could technically be initPressureGoalWithStretch (recursive) but with a chance of an infinite loop, so we will go straight to initPressureGoal for now unless we want to add more functionality and failsafe checks to initPressureGoalWithStretch in the future
     }
-    else
+    else if (autoSource)
     {
-        w->initPressureGoal(goal);
+        return w->initPressureGoalRise(goal);
     }
+    return w->initPressureGoal(goal);
+}
+
+std::atomic<uint8_t> activeProfileIndex{0};
+std::atomic<bool> activeProfileCommanded{false};
+// Deferred rise-on-start request state (kept early so explicit user commands can cancel it).
+static std::atomic<bool> s_riseOnStartPending{false};
+static uint32_t s_riseSinceMs = 0;
+static std::atomic<uint32_t> s_userPresetEpoch{0};
+static uint8_t s_riseIssued = 0; // wheels already given their rise goal
+static uint8_t s_riseTries = 0;  // eligible attempts left after a partial issue
+// Serializes explicit vs rise-on-start preset loads across BLE/RF/controller/main tasks so an
+// explicit user preset can never be overwritten by a concurrent rise-on-start activeProfile store.
+static std::mutex s_presetLoadMx;
+byte getActiveProfileIndex()
+{
+    // Before any preset command, height hold targets the configured base profile rather than
+    // implicitly assuming profile 0 (which the user may have customized). Sanitize the fallback:
+    // baseProfile can be set by a BLE client or a corrupt NVS entry, and readProfile() indexes
+    // the fixed profile[] array with it.
+    const long long raw = activeProfileCommanded.load() ? (long long)activeProfileIndex.load() : (long long)getbaseProfile();
+    return (byte)profileIndexSanitized(raw, MAX_PROFILE_COUNT, RIDE_HEIGHT_PRESET_NUMBER);
+}
+
+static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
+{
+    std::lock_guard<std::mutex> lk(s_presetLoadMx);
+    if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
+    {
+        return false;
+    }
+    if (autoSource)
+    {
+        // Checked under the lock: a user load that cleared pending before us wins in either order.
+        if (!s_riseOnStartPending.load())
+            return false;
+        // Never preempt Protective / User goals; only touch wheels that have not had their rise goal yet,
+        // so a wheel that refuses (e.g. latched sensor fault) cannot make the retry fight height hold/twist.
+        bool busy = false;
+        for (int i = 0; i < 4; i++)
+        {
+            if (s_riseIssued & (1u << i))
+                continue;
+            if (heightHoldEnabled())
+                getWheel(i)->cancelAutoGoalIfActive(true, false, true);
+            busy |= getWheel(i)->isActive();
+        }
+        if (busy)
+            return false;
+    }
+    // Air-out (shutdown / e-brake double-lock) loads the lowest profile as a one-off command; it
+    // must NOT become the active height-hold ride preset (profile 0 is the air-out preset). Only an
+    // explicit preset selection updates the active profile.
+    if (!airOut)
+    {
+        activeProfileIndex.store((uint8_t)profileIndex);
+        activeProfileCommanded.store(true);
+    }
+    // load profile then air up
+    ProfileRaw p = readProfile(profileIndex);
+    int goals[4] = {p.pressure[WHEEL_FRONT_PASSENGER], p.pressure[WHEEL_REAR_PASSENGER],
+                    p.pressure[WHEEL_FRONT_DRIVER], p.pressure[WHEEL_REAR_DRIVER]};
+    // Height-sensor mode with the height-hold controller: a preset change while parked on a twisted
+    // spot keeps the accepted ground twist (preset + twist per corner) instead of leveling it away.
+    // Air-out goals are absolute zeros/levels, never twist-adjusted; rise-on-start goals are the
+    // flat preset (no twist offsets).
+    bool twistAdjusted = false;
+    if (getheightSensorMode() && heightHoldEnabled())
+    {
+        if (!autoSource)
+            heightHoldCancelAutoGoals(false); // user preset / air-out preempts automatic work
+        if (!airOut && !autoSource)
+            twistAdjusted = heightHoldAdjustPresetGoals(goals);
+    }
+    if (autoSource)
+    {
+        for (int i = 0; i < 4; i++)
+            if (!(s_riseIssued & (1u << i)) && initPressureGoalWithStretch(i, goals[i], true, false))
+                s_riseIssued |= (uint8_t)(1u << i);
+        return s_riseIssued == 0x0F;
+    }
+    bool allIssued = true;
+    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
+    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
+    return allIssued;
 }
 
 void loadProfileAirUp(int profileIndex)
 {
-    if (profileIndex > MAX_PROFILE_COUNT)
+    // Explicit user preset supersedes any pending cold-boot rise-on-start request. Only a valid
+    // index counts as an intervention (a malformed packet must not cancel pending rise).
+    if (profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
     {
-        return;
+        s_userPresetEpoch.fetch_add(1);
+        s_riseOnStartPending.store(false);
     }
-    // load profile then air up
-    ProfileRaw p = readProfile(profileIndex);
-    initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, p.pressure[WHEEL_FRONT_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, p.pressure[WHEEL_REAR_PASSENGER]);
-    initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, p.pressure[WHEEL_FRONT_DRIVER]);
-    initPressureGoalWithStretch(WHEEL_REAR_DRIVER, p.pressure[WHEEL_REAR_DRIVER]);
+    (void)loadProfileAirUpInternal(profileIndex, false, false);
+}
+
+bool loadProfileAirUpAuto(int profileIndex)
+{
+    return loadProfileAirUpInternal(profileIndex, true, false);
+}
+
+// Internal air-out command (airOutWithSafetyCheck / e-brake double-lock): use profile 0's goals but
+// do not record it as the active ride profile and do not apply parked twist offsets.
+static void loadProfileAirOut()
+{
+    s_userPresetEpoch.fetch_add(1);
+    s_riseOnStartPending.store(false); // user air-out/ebrake supersedes a pending rise-on-start
+    (void)loadProfileAirUpInternal(0, false, true);
 }
 
 void airOutWithSafetyCheck()
@@ -304,7 +436,7 @@ void airOutWithSafetyCheck()
     {
         if (getairOutOnShutoff())
         {
-            loadProfileAirUp(0); // packet 0 should be the lowest setting!
+            loadProfileAirOut(); // packet 0 should be the lowest setting!
         }
     }
 #endif
@@ -316,10 +448,52 @@ void airOutWithSafetyCheck()
 #pragma region accessory_wire
 
 bool vehicleOn = true; // want this to be true to begin so it sets the current time first thing so it knows it was on and doesn't run the off routine first.
+// True only after the first debounced vehicle-on sample has been collected; prevents automatic
+// actuation (compressor / maintain) during the boot window before the ACC state is known.
+bool vehicleOnInitialized = false;
 unsigned long lastTimeLive = 0;
 bool isVehicleOn()
 {
+#if ENABLE_CAN_BRIDGE
+    return vehicleOn && vehicleOnInitialized;
+#else
     return vehicleOn;
+#endif
+}
+
+// Vehicle ON for automatic air-up / hold / compressor decisions (stricter than isVehicleOn()):
+// the phone app is connected (CAN-bridge client role excluded from the count), or with a CAN bridge
+// the car is not in Park / is moving, or on accessory-wire builds the ACC wire is on.
+// A parked, awake car with nobody in it and no phone app is NOT "in use".
+bool isVehicleInUse()
+{
+    InUseInputs in = {};
+    in.motionUnresolved = vehicleSignalsMotionUnresolved();
+    VehicleSignals v;
+    in.haveBridge = vehicleSignalsBridgeConnected() && vehicleSignalsGet(v);
+    if (in.haveBridge)
+    {
+        in.bridgeAwake = v.awake;
+        in.bridgeGearValid = v.gearValid;
+        in.bridgeGear = v.gear;
+        in.bridgeSpeedValid = v.speedValid;
+        in.bridgeSpeedMs = v.speedMs;
+    }
+    in.bleClientCount = getBLEConnectedClientCount();
+#if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
+    in.btOnlyBoard = true;
+    in.accBoard = false;
+    in.accWireOn = false;
+#elif ACCESSORY_WIRE_FUNCTIONALITY
+    in.btOnlyBoard = false;
+    in.accBoard = true;
+    in.accWireOn = isVehicleOn();
+#else
+    in.btOnlyBoard = false;
+    in.accBoard = false;
+    in.accWireOn = false;
+#endif
+    return computeVehicleInUse(in);
 }
 
 bool isKeepAliveTimerExpired()
@@ -344,12 +518,15 @@ bool forceShutoff = false;
 
 InputType *accessoryWire;
 InputType *outputKeepESPAlive;
+static int s_accSampleCount = 0;
 void accessoryWireSetup()
 {
     accessoryWire = accessoryInput;
     outputKeepESPAlive = outputKeepAlivePin;
     outputKeepESPAlive->digitalWrite(LOW);
     lastTimeLive = millis();
+    vehicleOnInitialized = false;
+    s_accSampleCount = 0;
 }
 const int accessoryWireSampleSize = 5;
 bool vehicleOnHistory[accessoryWireSampleSize];
@@ -359,10 +536,27 @@ void accessoryWireLoop()
 {
     bool previousVehicleOn = vehicleOn;
 #if BOARD_ALWAYS_ON_ACC_UNUSED_USE_BT_CONN_AS_VEHICLE_ON
+#if ENABLE_CAN_BRIDGE
+    // Bridge connected: the car's own CAN state (awake / sleep) is the vehicle-on signal. No bridge
+    // (bench / phone-only builds): legacy behaviour, an authenticated BLE phone/UI client = vehicle on.
+    {
+        bool vehicleOnSource;
+        if (vehicleSignalsBridgeConnected() && !vehicleSignalsCanCaution())
+            vehicleOnSource = vehicleSignalsAwake();
+        else if (vehicleSignalsBridgeSeenRecently(60000))
+            vehicleOnSource = true; // link lost/stale: side of caution for 60 s after the last FRESH report
+        else
+            vehicleOnSource = getBLEConnectedClientCount() > 0;
+        sampleReading(vehicleOn, vehicleOnSource, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
+    }
+#else
     sampleReading(vehicleOn, getBLEConnectedClientCount() > 0, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
+#endif
 #else
     sampleReading(vehicleOn, accessoryWire->digitalRead() == HIGH, vehicleOnHistory, vehicleOnCounter, accessoryWireSampleSize);
-#endif
+    #endif
+    if (++s_accSampleCount >= accessoryWireSampleSize)
+    vehicleOnInitialized = true;
     if (isVehicleOn())
     {
         if (previousVehicleOn == false) {
@@ -409,13 +603,61 @@ void accessoryWireLoop()
 void accessoryWireSetup()
 {
     vehicleOn = true;
+    vehicleOnInitialized = true;
 }
 void accessoryWireLoop()
 {
     vehicleOn = true;
+    vehicleOnInitialized = true;
 }
 #endif
 
+#pragma endregion
+
+#pragma region rise_on_start
+// Cold-boot "rise on start" is deferred: wait for a stable, healthy vehicle-in-use (and no CAN
+// caution) before loading the preset, so it can never air down while the vehicle is off.
+// (s_riseOnStartPending / s_riseSinceMs are defined above so explicit user loads can cancel them.)
+
+void requestRiseOnStart()
+{
+    s_riseIssued = 0;
+    s_riseTries = 0;
+    s_riseOnStartPending.store(true);
+    s_riseSinceMs = 0;
+}
+
+void riseOnStartLoop()
+{
+#if ENABLE_CAN_BRIDGE
+    if (!s_riseOnStartPending.load())
+        return;
+    // Deferred automatic preset: requires stable vehicle-in-use, no CAN caution, AND fresh valid
+    // speed evidence from the bridge (never load a bidirectional preset on untrusted/missing data).
+    // Without a bridge this stays pending (riseOnStart requires the CAN bridge).
+    VehicleSignals v = {};
+    const bool healthySpeed = vehicleSignalsGet(v) && v.speedValid && !vehicleSignalsCanCaution();
+    if (getsafetyMode() || !isVehicleInUse() || !healthySpeed)
+    {
+        s_riseSinceMs = 0;
+        return;
+    }
+    if (!s_riseSinceMs)
+        s_riseSinceMs = millis() ? millis() : 1;
+    if (millis() - s_riseSinceMs >= 1500)
+    {
+        const uint32_t epoch = s_userPresetEpoch.load();
+        if (loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER))
+            s_riseOnStartPending.store(false);
+        else if (s_userPresetEpoch.load() != epoch)
+            s_riseOnStartPending.store(false); // explicit user preset intervened: user wins
+        else if (++s_riseTries >= 40)
+            s_riseOnStartPending.store(false); // ~60 s of eligible attempts: give up, leave height hold in charge
+        else
+            s_riseSinceMs = millis() ? millis() : 1; // delayed/refused by a wheel: keep pending and retry
+    }
+#endif
+}
 #pragma endregion
 
 void downAllBags(int time)

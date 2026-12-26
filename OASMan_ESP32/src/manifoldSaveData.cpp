@@ -1,5 +1,6 @@
 #include "manifoldSaveData.h"
 #include "aiPressureUtil.h" // setupPressureSamples (the AI sample store lives there, not here)
+#include "components/profile_index.h"
 
 SaveData _SaveData;
 // Set by background tasks (e.g. sensorless levelling auto-disable) to ask the BLE task to
@@ -90,7 +91,9 @@ void beginSaveData()
 
 ProfileRaw readProfile(byte profileIndex)
 {
-    static ProfileRaw profile;
+    ProfileRaw profile{};
+    if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
+        return profile;
     profile.profileNum = profileIndex;
     profile.pressure[WHEEL_FRONT_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_PASSENGER].get().i;
     profile.pressure[WHEEL_REAR_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_REAR_PASSENGER].get().i;
@@ -101,6 +104,8 @@ ProfileRaw readProfile(byte profileIndex)
 
 void savePressuresToProfile(byte profileIndex, float _WHEEL_FRONT_PASSENGER, float _WHEEL_REAR_PASSENGER, float _WHEEL_FRONT_DRIVER, float _WHEEL_REAR_DRIVER)
 {
+    if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
+        return;
     _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_PASSENGER].set((int)_WHEEL_FRONT_PASSENGER);
     _SaveData.profile[profileIndex].pressure[WHEEL_REAR_PASSENGER].set((int)_WHEEL_REAR_PASSENGER);
     _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_DRIVER].set((int)_WHEEL_FRONT_DRIVER);

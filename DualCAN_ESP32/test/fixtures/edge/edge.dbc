@@ -1,0 +1,23 @@
+VERSION ""
+
+NS_ :
+BS_:
+
+BU_: ECU
+
+BO_ 300 EdgeMsg: 8 ECU
+ SG_ ScaledGear : 0|4@1+ (2,0) [0|15] "" ECU
+ SG_ NegSna : 8|8@1- (1,0) [-128|127] "" ECU
+ SG_ DupSig : 16|8@1+ (1,0) [0|255] "" ECU
+
+BO_ 301 DupMsg: 8 ECU
+ SG_ DupSig : 0|8@1+ (1,0) [0|255] "" ECU
+
+BO_ 302 BadMsg: 8 ECU
+ SG_ BadSig : 256|8@1+ (1,0) [0|255] "" ECU
+
+BO_ 303 MotorolaMsg: 8 ECU
+ SG_ MotSig : 55|16@0+ (1,0) [0|65535] "" ECU
+
+VAL_ 300 ScaledGear 1 "DI_GEAR_P" 2 "DI_GEAR_R" 3 "DI_GEAR_N" 4 "DI_GEAR_D" ;
+VAL_ 300 NegSna -1 "SNA" ;

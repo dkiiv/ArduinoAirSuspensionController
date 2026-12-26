@@ -362,3 +362,17 @@ uint8_t CalibrateHeightSensorsPacket::getCalibrationType()
 {
     return (uint8_t)this->args32()[0].i;
 }
+StanceCommandPacket::StanceCommandPacket(uint8_t stance, bool on)
+{
+    this->cmd = STANCECMD;
+    this->args8()[0].i = stance;
+    this->args8()[1].i = on ? 1 : 0;
+}
+uint8_t StanceCommandPacket::getStance()
+{
+    return this->args8()[0].i;
+}
+bool StanceCommandPacket::getOn()
+{
+    return this->args8()[1].i != 0;
+}

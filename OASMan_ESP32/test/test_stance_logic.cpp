@@ -1,0 +1,73 @@
+// Host tests for the manifold stance rules (pure header, no Arduino).
+#include <math.h>
+#include <stdio.h>
+
+#include "../src/components/stance_logic.h"
+
+static int g_fail = 0, g_checks = 0;
+static void check(int ok, const char *what)
+{
+    g_checks++;
+    if (!ok)
+    {
+        g_fail++;
+        printf("  [FAIL] %s\n", what);
+    }
+}
+
+static const uint8_t P = 1, R = 2, N = 3, D = 4;
+
+int main()
+{
+    // Engage rules
+    check(stanceCanEngage(STANCE_AIR_OUT, P, 0.0f), "air out: P at 0 mph");
+    check(!stanceCanEngage(STANCE_AIR_OUT, P, 0.5f), "air out: refused in P at 0.5 mph");
+    check(!stanceCanEngage(STANCE_AIR_OUT, D, 0.0f), "air out: refused in D");
+    check(!stanceCanEngage(STANCE_AIR_OUT, N, 0.0f), "air out: refused in N");
+
+    check(stanceCanEngage(STANCE_CHEETAH, D, 0.0f), "cheetah: D at 0 mph");
+    check(stanceCanEngage(STANCE_CHEETAH, D, 0.49f), "cheetah: D at 0.49 mph");
+    check(!stanceCanEngage(STANCE_CHEETAH, D, 0.5f), "cheetah: refused in D at 0.5 mph");
+    check(!stanceCanEngage(STANCE_CHEETAH, P, 0.0f), "cheetah: refused in P");
+    check(!stanceCanEngage(STANCE_CHEETAH, R, 0.0f), "cheetah: refused in R");
+    check(!stanceCanEngage(STANCE_CHEETAH, N, 0.0f), "cheetah: refused in N");
+
+    check(stanceCanEngage(STANCE_AXLE_LIFT, D, 0.6f), "axle lift: D at 0.6 mph");
+    check(stanceCanEngage(STANCE_AXLE_LIFT, D, 45.0f), "axle lift: D at 45 mph");
+    check(!stanceCanEngage(STANCE_AXLE_LIFT, D, 0.0f), "axle lift: refused at a standstill");
+    check(!stanceCanEngage(STANCE_AXLE_LIFT, D, 45.01f), "axle lift: refused over 45 mph");
+    check(!stanceCanEngage(STANCE_AXLE_LIFT, N, 20.0f), "axle lift: refused in N");
+    check(!stanceCanEngage(STANCE_AXLE_LIFT, R, 2.0f), "axle lift: refused in R");
+    check(!stanceCanEngage(STANCE_AIR_OUT, P, NAN), "NaN speed refused");
+    check(!stanceCanEngage(STANCE_AIR_OUT, P, -1.0f), "negative speed refused");
+    check(!stanceCanEngage(4, D, 10.0f), "unknown stance refused");
+    check(!stanceCanEngage(STANCE_NONE, D, 10.0f), "none refused");
+
+    // End rules
+    check(!stanceMustEnd(STANCE_AIR_OUT, P, 0.0f), "air out holds in P at rest");
+    check(stanceMustEnd(STANCE_AIR_OUT, D, 0.0f), "air out ends leaving Park");
+    check(stanceMustEnd(STANCE_AIR_OUT, P, 0.5f), "air out ends if P reads rolling");
+
+    check(!stanceMustEnd(STANCE_CHEETAH, D, 4.9f), "cheetah holds under 5 mph");
+    check(stanceMustEnd(STANCE_CHEETAH, D, 5.0f), "cheetah ends at 5 mph");
+    check(stanceMustEnd(STANCE_CHEETAH, N, 0.0f), "cheetah ends in N");
+    check(stanceMustEnd(STANCE_CHEETAH, P, 0.0f), "cheetah ends in P");
+
+    check(!stanceMustEnd(STANCE_AXLE_LIFT, D, 45.0f), "axle lift holds at 45 mph");
+    check(stanceMustEnd(STANCE_AXLE_LIFT, D, 45.01f), "axle lift ends over 45 mph");
+    check(stanceMustEnd(STANCE_AXLE_LIFT, N, 10.0f), "axle lift ends in N");
+    check(stanceMustEnd(STANCE_NONE, P, 0.0f), "none always ends");
+
+    // Levels -> height %. Mock presets: low 35, medium 50, high 66.
+    check(fabsf(stanceLevelToHeight(-1.0f, 35, 50, 66) - 0.0f) < 0.01f, "-1 -> 0 %");
+    check(fabsf(stanceLevelToHeight(-2.0f, 35, 50, 66) - 0.0f) < 0.01f, "below -1 -> 0 %, never negative");
+    check(fabsf(stanceLevelToHeight(0.0f, 35, 50, 66) - 35.0f) < 0.01f, "0 -> low");
+    check(fabsf(stanceLevelToHeight(0.25f, 35, 50, 66) - 38.75f) < 0.01f, "0.25 -> 38.75 (cheetah nose)");
+    check(fabsf(stanceLevelToHeight(1.0f, 35, 50, 66) - 50.0f) < 0.01f, "1 -> medium");
+    check(fabsf(stanceLevelToHeight(1.5f, 35, 50, 66) - 58.0f) < 0.01f, "1.5 -> 58 (cheetah tail, axle lift)");
+    check(fabsf(stanceLevelToHeight(2.0f, 35, 50, 66) - 66.0f) < 0.01f, "2 -> high");
+    check(fabsf(stanceLevelToHeight(2.5f, 35, 50, 66) - 66.0f) < 0.01f, "above 2 -> high");
+
+    printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
+    return g_fail ? 1 : 0;
+}

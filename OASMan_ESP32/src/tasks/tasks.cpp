@@ -2,6 +2,7 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "aiPressureUtil.h"
+#include "../heightHold.h"
 
 bool bp32ServiceStarted = false;
 
@@ -100,6 +101,18 @@ void task_wheel(void *parameters)
     }
 }
 
+// Height-hold controller (height-sensor mode + maintain pressure): holds preset plane, accepts
+// ground twist, detects loads/leaks, min-ride floor while ON, never actuates while OFF.
+void task_heightHold(void *parameters)
+{
+    (void)parameters;
+    for (;;)
+    {
+        heightHoldLoop();
+        delay(200);
+    }
+}
+
 void task_trainAI(void *parameters)
 {
     trainOffsetModels(); // boot: refit all 4 from stored samples
@@ -117,6 +130,10 @@ void task_trainAI(void *parameters)
 
 void setup_tasks()
 {
+#if ENABLE_CAN_BRIDGE
+    // Create the height-hold mutex / reset logic before any task can call height-hold hooks.
+    heightHoldSetup();
+#endif
 
     //   Bluetooth Task
 
@@ -163,7 +180,7 @@ void setup_tasks()
         xTaskCreate(
             task_wheel,
             "Wheel Task",
-            512 * 5,
+            512 * 8,
             getWheel(i),
             1000,
             NULL);
@@ -177,6 +194,17 @@ void setup_tasks()
         NULL,
         1000,
         NULL);
+
+    // Height-hold controller task (height-sensor mode automatic leveling). Optional CAN-bridge feature.
+#if ENABLE_CAN_BRIDGE
+    xTaskCreate(
+        task_heightHold,
+        "Height Hold",
+        512 * 8,
+        NULL,
+        1000,
+        NULL);
+#endif
 
     //  Train AI Task
     xTaskCreate(

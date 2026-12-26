@@ -35,7 +35,9 @@ enum BTOasIdentifier
     UPDATESTATUSREQUEST = 36,
     RFCOMMAND = 37,
     AUXILLARYOUTPUTCONTROL = 38,
-    CALIBRATEHEIGHTSENSORS = 39
+    CALIBRATEHEIGHTSENSORS = 39,
+    CANREPORT = 40, // vehicle signals from the ESP32-DualCAN CAN bridge (CanBridgeProtocol.h)
+    STANCECMD = 41  // stance request from the touchscreen: args[0] stance id, args[1] on/off
 };
 
 enum StatusPacketBittset
@@ -319,6 +321,15 @@ struct CalibrateHeightSensorsPacket : BTOasPacket
 {
     CalibrateHeightSensorsPacket(uint8_t calibrationType);
     uint8_t getCalibrationType();
+};
+
+// Touchscreen -> manifold: ask for a stance on or off (Air out 1, Cheetah 2, Axle lift 3). The
+// manifold decides whether gear and speed allow it and owns the stance from then on.
+struct StanceCommandPacket : BTOasPacket
+{
+    StanceCommandPacket(uint8_t stance, bool on);
+    uint8_t getStance();
+    bool getOn();
 };
 
 #endif

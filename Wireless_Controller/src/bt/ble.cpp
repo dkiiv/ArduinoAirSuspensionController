@@ -46,6 +46,35 @@ bool isConnectedToManifold()
     return connected;
 }
 
+// Written on the BLE side, read from the UI task.
+static portMUX_TYPE vehicleMux = portMUX_INITIALIZER_UNLOCKED;
+static VehicleStatus vehicleStatus = {};
+static bool vehicleStatusValid = false;
+static uint32_t vehicleStatusAt = 0;
+
+static void storeVehicleStatus(const VehicleStatus &status, bool valid)
+{
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&vehicleMux);
+    vehicleStatus = status;
+    vehicleStatusValid = valid;
+    vehicleStatusAt = now;
+    portEXIT_CRITICAL(&vehicleMux);
+}
+
+bool getVehicleStatus(VehicleStatus &out)
+{
+    portENTER_CRITICAL(&vehicleMux);
+    const VehicleStatus status = vehicleStatus;
+    const bool valid = vehicleStatusValid;
+    const uint32_t at = vehicleStatusAt;
+    portEXIT_CRITICAL(&vehicleMux);
+    if (!connected || !valid || (uint32_t)(millis() - at) > 1000u)
+        return false;
+    out = status;
+    return true;
+}
+
 // Define pointer for the BLE connection
 // static BLEAdvertisedDevice *myDevice;
 BLERemoteCharacteristic *pRemoteChar_Status;
@@ -121,6 +150,8 @@ void disconnect(bool showDialogOnDisconnect)
         deletePClientIfExist();
     }
 
+    storeVehicleStatus(VehicleStatus(), false);
+
     log_i("disconnected... restarting");
 }
 
@@ -161,6 +192,13 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             currentPressures[_TANK_INDEX] = status->args16()[_TANK_INDEX].i;
             statusBittset = status->args32()[3].i;
             AIPercentage = status->args8()[10].i;
+
+            if (length >= BTOAS_PACKET_SIZE)
+            {
+                VehicleStatus vehicle;
+                const bool valid = decodeVehicleStatus(status->args, sizeof(status->args), vehicle);
+                storeVehicleStatus(vehicle, valid);
+            }
         }
     }
     if (pBLERemoteCharacteristic->getUUID().toString() == charUUID_Rest.toString())

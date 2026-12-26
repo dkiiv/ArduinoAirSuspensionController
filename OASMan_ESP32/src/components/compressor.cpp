@@ -98,6 +98,14 @@ void Compressor::enableDisableOverride(bool enable)
     }
 }
 
+void Compressor::pauseForVent(uint32_t ms)
+{
+    // Uses the existing freeze window: loop() closes the trigger and returns while frozen.
+    const unsigned long until = millis() + ms;
+    if (this->pauseExecutionUntilTime < until)
+        this->pauseExecutionUntilTime = until;
+}
+
 void Compressor::updateFreezeTimer(unsigned long curTime)
 {
     this->lastFreezeTime = curTime;
@@ -173,13 +181,25 @@ void Compressor::loop()
         return;
     }
 
-    // if vehicle is off disable compressor
+    // Automatic compressor operation requires the vehicle to be on AND in use: the phone app
+    // connected, gear not P / speed > 0 (CAN bridge), or the accessory wire. A parked, awake car
+    // with nobody in it must not run the compressor (battery drain).
+#if ENABLE_CAN_BRIDGE
+    if (!isVehicleOn() || !isVehicleInUse())
+    {
+        if (!isVehicleOn())
+            this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
+        this->s_trigger.close();
+        return;
+    }
+#else
     if (!isVehicleOn())
     {
         this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
         this->s_trigger.close();
         return;
     }
+#endif
 
     // first loop with accessory power (which on a fresh boot is right after power up), start the crank offset window
     if (this->accessoryOnTime == 0)

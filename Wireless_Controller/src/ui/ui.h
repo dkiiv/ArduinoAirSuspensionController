@@ -19,6 +19,9 @@
 #include "screens/ui_scrPresets.h"
 #endif
 #include "screens/ui_scrSettings.h"
+#if ENABLE_DRIVE_UI
+#include "screens/ui_scrDrive.h"
+#endif
 
 #include "utils/util.h"
 
@@ -35,6 +38,11 @@ void ui_reinit(void);
 void changeScreen(SCREEN screen, bool animate = true);
 void screenLoop();
 void safetyModeMsgBoxCheck();
+#if ENABLE_DRIVE_UI
+// Switch between the drive screen and the Settings screen (full-screen, no tab bar).
+void uiOpenSettings();
+void uiOpenDrive();
+#endif
 
 extern SCREEN currentScreen;
 

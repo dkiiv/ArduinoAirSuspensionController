@@ -85,10 +85,42 @@
 
 // pass key is 6 digits, add zeros to the beginning of it to make it 6 in total
 // For example, if your pass is 2027 please type 002027
+// CAN-bridge/Tesla branch uses 202778 (matches origin/tesla); the upstream mobile app default is
+// still 202777. Change this back to 202777 before an upstream PR (and rebuild DualCAN with the same).
 #define BLE_PASSKEY 202778
 
 /* turns on/off some test features for debug use. Best left false */
 #define TEST_MODE false
+
+/* Optional CAN bridge (ESP32-DualCAN) integration: vehicle signals over BLE, bridge-aware
+   vehicle-on / in-use gating, and the height-hold controller. 0 disables the bridge role,
+   bridge-aware vehicle-on/in-use gating, height-hold controller and deferred riseOnStart,
+   restoring legacy maintain/sensorless/compressor/RF paths (shared safety fixes such as REST
+   write-length validation, advertisement refresh and Wheel goal arbitration remain).
+   1 = CAN bridge feature enabled (set this in the user settings file to opt in).
+   This branch is the Tesla installation and ships with it enabled; upstream PR default is 0. */
+#define ENABLE_CAN_BRIDGE 1
+
+/* State-based drive screen (design C): three height keys (Low, Medium, High) and one action button
+   that follows gear and speed: Park -> Air out (hold), Drive at a standstill -> Cheetah stance,
+   Drive rolling -> Axle lift, over 45 mph / Reverse / Neutral -> nothing. Needs the CAN bridge
+   vehicle status block and the manifold stance support. 0 = legacy Home/Presets/Settings screens. */
+#define ENABLE_DRIVE_UI 1
+
+/* Height-mode valve response guard (Wheel::goalRoutine): if a height-mode valve has been held
+   open HEIGHT_VALVE_GUARD_MS and the height has not moved in the commanded direction by at least
+   HEIGHT_VALVE_GUARD_MIN_DELTA % height, the valve is closed. A sensor fault is latched (blocking
+   automatic height goals until the reading changes plausibly) only when the height moved the wrong
+   way or bag pressure shows air actually flowed (>= HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA in the
+   expected direction); no height change AND no pressure change is treated as no-flow (stop, no
+   latch, no undo). A sensor-fault vent is undone with an equal air-up pulse. A fill starting at/below
+   max(minRide, 10 %) may take HEIGHT_VALVE_GUARD_LIFT_MS to lift off. Set 0 to disable all guard paths
+   (coarse, fine open-time, fine stall). Tune on-car. */
+#define HEIGHT_VALVE_GUARD_MS 500
+#define HEIGHT_VALVE_GUARD_LIFT_MS 3000 // a fill starting at/below max(minRide,10%) may take this long to lift off
+#define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
+#define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f // psi moved in expected direction = air flowed despite no height response
+#define HEIGHT_SENSOR_FAULT_CLEAR_DELTA 1.0f // height % reading change that clears a latched fault
 
 /* LCD screen definitions */
 #define SCREEN_ENABLED true
