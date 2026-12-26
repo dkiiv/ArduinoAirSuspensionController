@@ -1,0 +1,131 @@
+# Controller drive screen (design C) and manifold stances
+
+State-based touchscreen UI for the OAS-Man controller (Waveshare 3.5 in, 480 x 320 or 320 x 480)
+plus the manifold support it needs. An interactive web mock and a slide deck live beside this file:
+`docs/controller-ui/index.html` (self-contained, works offline) and
+`docs/controller-ui/air-suspension-controller-ui.pdf`.
+
+## The screen
+
+Three height keys are always on screen: **High**, **Medium**, **Low**. One **action button** appears
+only when the car has something to offer, and its colour says what kind:
+
+| Gear | Speed | Action button | Colour | What the car does |
+|---|---|---|---|---|
+| P | at rest (< 0.5 mph) | Air out (hold 1.5 s) | red | vents every corner to 0 % (level -1) |
+| D | standstill (< 0.5 mph) | Cheetah stance | yellow | nose to level 0.25, tail to level 1.5 |
+| D | rolling (> 0.5 up to 45 mph) | Axle lift | yellow | nose to level 1.5 (never below the chosen preset), tail stays |
+| D | over 45 mph | none | | just the three heights |
+| R, N | any | none | | just the three heights |
+
+While a stance is on the button inverts (dark sign, coloured border) and reads **End stance** /
+**Lower axle** / **Air up**. Tapping it turns the stance off. Red = Air out, yellow = a temporary stance.
+
+The scale between the keys and the button shows where the car is: a line with four detents,
+**Air out (-1), Low (0), Medium (1), High (2)**. Two needles show the measured front and rear
+heights (commanded preset plus spot twist); they read as one line when the car is level and split in
+a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
+
+**Settings** appears as a small button in Park only (bottom-right). The legacy Settings screen opens
+full-screen with a Back button in its top-left corner. With `ENABLE_DRIVE_UI 1` the old Home (manual
+valves) and Presets tabs are not built; driving heights come from the three keys.
+
+### Levels and heights
+
+Levels are names, not PSI: `-1` air out, `0` Low, `1` Medium, `2` High. Heights interpolate linearly
+between the saved presets (`1` = profile 1, `2` = profile 2, `3` = profile 3; profile 0 is air out):
+
+- Cheetah: front `0.25` (a quarter from Low to Medium), rear `1.5` (halfway Medium to High).
+- Axle lift: front `1.5`, or the chosen preset when that is already higher (High stays put: lift
+  never lowers the nose). Rear stays at the chosen preset.
+- Air out: `-1`, which always means **0 %**. Ride height is never negative.
+
+## How it works
+
+- **CAN bridge** reads speed and gear (listen-only) and sends CANREPORT to the manifold.
+- **Manifold** adds speed, gear, active preset and the current stance (0 none, 1 air out, 2 cheetah,
+  3 axle lift) to the StatusPacket it already sends the screen 4 times a second
+  (`ESP32_SHARED_LIBS/src/VehicleStatus.h`, args[16..24]).
+- **Controller** runs `drive::DriveMode` (`Wireless_Controller/src/drive/drive_mode.*`, pure C++,
+  161 host checks) to pick the mode, the slot, the hysteresis, the Air out hold and the tap locks.
+- Requests go back as `STANCECMD` (41): `args[0]` = stance id, `args[1]` = on/off.
+- **The car owns the stance.** `OASMan_ESP32/src/stance.*` accepts a request only with fresh
+  speed/gear data and the right gear/speed, ends it by itself when the rule says so, and hands the
+  targets to height hold:
+
+| Stance | May start when | Ends by itself when |
+|---|---|---|
+| Air out | P, under 0.5 mph | gear leaves P, or P reads moving, or CAN evidence is lost |
+| Cheetah | D, under 0.5 mph | speed reaches **5 mph**, or gear leaves D, or CAN evidence is lost |
+| Axle lift | D, over 0 up to 45 mph | speed over **45 mph**, or gear leaves D, or CAN evidence is lost |
+
+Ending a stance returns to the preset that was active before it: the active profile is never
+changed by a stance. Losing CAN evidence (bridge stale or caution) ends the stance at once; height
+hold then drops to its fill-only caution behaviour, so nothing vents on untrusted data.
+
+- **Height hold** (`heightHold.cpp`): while a stance is on, `in.targetPreset` is replaced by the
+  stance targets, `in.ignoreTwist` is set (stance targets are absolute, not spot twist + preset),
+  and for Air out `minRide` is passed as 0 so the min-ride floor does not lift the car back up. No
+  other path is exempt: the floor still applies to normal hold and to the other stances.
+- **Stances need height control**: height-sensor mode, maintain pressure on, safety mode off.
+  Otherwise the manifold refuses every stance request (the screen may still offer a button; the
+  request is ignored). Pressure mode is not supported.
+- **Not connected / no speed data**: the screen shows "Not connected" (heights disabled) or
+  "No speed data" (no action button, heights still usable). Rejecting stale data can only remove
+  buttons, never add one.
+
+## Build
+
+```bash
+# Controller (fonts are converted B612 in Wireless_Controller/src/ui/fonts)
+version_num=test release_tag_name=build-local pio run -e controller_ws3p5_release
+# Manifold
+version_num=test release_tag_name=build-local pio run -e manifold_v4_release
+```
+
+Measured at this commit: controller flash 2,636,018 B (was 2,595,390 B; the +40.6 KB is mostly the
+B612 fonts), manifold build succeeds. Host tests (`OASMan_ESP32/test/run_tests.sh`,
+`Wireless_Controller/test/run_tests.sh`) all pass, including 39 new stance-rule checks.
+
+## Not verified yet (needs the car / bench)
+
+Only host tests and builds have run. Nothing here has driven a valve or drawn on the panel.
+
+On-device test plan (each step should FAIL on the old firmware, so the result is meaningful):
+
+1. Power up in Park, bridge connected. Pass: the drive screen appears with Medium filled, needles
+   level at Medium; the Air out button is red. Fail: old tab UI, missing needles, or "No speed
+   data" with the bridge up.
+2. Hold Air out for 1.5 s. Pass: red fill rises while held; car vents to 0 %; button reads Air up;
+   the car stays down (height hold does not lift it back). Fail: any lift-back, or a tap airs out.
+   Leave Park: pass = ends and returns toward the chosen height.
+3. In Drive at a standstill: button reads Cheetah stance. Tap. Pass: nose drops, tail rises, needles
+   split, button reads End stance (yellow border). Fail: button does nothing (check height-sensor
+   mode / maintain / safety), or heights snap back within a second (height hold not accepting the
+   targets).
+4. Pull away slowly. Pass: stance holds under 5 mph; at 5 mph the car returns to the preset chosen
+   before and the button becomes Axle lift (without touching it). Fail: cheetah ends at 0.5 mph, or
+   never ends.
+5. While rolling between 0.5 and 45 mph tap Axle lift. Pass: nose rises to halfway Medium-High,
+   tail stays, button reads Lower axle. Fail: nothing happens (check gear/speed limits in
+   `stanceCanEngage`). Exceed 45 mph: pass = lifts ends and returns to the chosen preset.
+6. Shift to N then R: pass = no action button in either. Pass at 0 mph in R/N too.
+7. Drive with the CAN bridge powered off (or pull it): pass = action button disappears, "No speed
+   data" shows, and any active stance ends without venting. Reconnect: pass = returns to normal and
+   a stance returns to its preset height.
+8. Open Settings from Park, change something, press Back: pass = returns to the drive screen.
+9. Rotate the device if auto-rotate is on: pass = screen rebuilds in the other orientation.
+10. Tap a height key while a stance is on: pass = loads that preset and ends the stance.
+
+## Known gaps / decisions to confirm
+
+- Preset mapping is profiles 1, 2, 3 = Low, Medium, High (profile 0 stays air out). The base profile
+  default is 2 (Medium). Easy to change in `stance.h` (`STANCE_PRESET_*`) and `ui_scrDrive.cpp`
+  (`kPresetLow/Med/High`).
+- Cheetah "returns to the previously set preset": the active profile is never changed by a stance,
+  so returning to the active profile is the previous preset. Tapping another key during a stance
+  loads that preset and ends the stance (by design).
+- The screen also offers buttons in pressure mode where the manifold refuses stances; it could hide
+  them once the config flags are checked. Not done.
+- Portrait geometry is implemented from the mock but has only been compiled, not seen.
+- Old Home/Presets code is still in the tree (compiled out of the flow when `ENABLE_DRIVE_UI 1`).
