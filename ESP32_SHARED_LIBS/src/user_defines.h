@@ -101,6 +101,12 @@
    This branch is the Tesla installation and ships with it enabled; upstream PR default is 0. */
 #define ENABLE_CAN_BRIDGE 1
 
+/* State-based drive screen (design C): three height keys (Low, Medium, High) and one action button
+   that follows gear and speed: Park -> Air out (hold), Drive at a standstill -> Cheetah stance,
+   Drive rolling -> Axle lift, over 45 mph / Reverse / Neutral -> nothing. Needs the CAN bridge
+   vehicle status block and the manifold stance support. 0 = legacy Home/Presets/Settings screens. */
+#define ENABLE_DRIVE_UI 1
+
 /* Height-mode valve response guard (Wheel::goalRoutine): if a height-mode valve has been held
    open HEIGHT_VALVE_GUARD_MS and the height has not moved in the commanded direction by at least
    HEIGHT_VALVE_GUARD_MIN_DELTA % height, the valve is closed. A sensor fault is latched (blocking

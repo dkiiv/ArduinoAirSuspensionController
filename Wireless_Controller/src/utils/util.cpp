@@ -597,7 +597,16 @@ bool isKeyboardHidden()
 void onBLEConnectionCompleted()
 {
     sendConfigValuesPacket(false);   // sends a request of the manifold to send out the manifolds save data
+#if ENABLE_DRIVE_UI
+    // The drive screen's scale is built from all preset values (air out, Low, Medium, High).
+    for (int i = 0; i < MAX_PROFILE_COUNT; i++)
+    {
+        PresetPacket pkt(i, 0, 0, 0, 0);
+        sendRestPacket(&pkt);
+    }
+#else
     requestPreset();                 // sends a request of the manifold to send out the current presets values
+#endif
     sendUpdateStatusRequestPacket(); // sends a request of the manifold to send out the current update status
 }
 
