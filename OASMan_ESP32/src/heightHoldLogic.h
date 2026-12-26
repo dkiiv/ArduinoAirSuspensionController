@@ -74,6 +74,7 @@ struct HeightHoldInputs
     bool speedValid; // CAN bridge speed fresh
     float speedMs;
     bool canCaution; // CAN bridge seen before but data is lost/stale/incomplete -> side of caution
+    bool ignoreTwist = false; // a stance is setting absolute targets: do not add the parked ground twist
     bool anyActive; // any wheel valve open or goal routine running (incl. a batch this controller started)
     float height[HH_CORNERS];       // height sensor %, calibrated
     float pressure[HH_CORNERS];     // bag pressure psi
@@ -118,6 +119,7 @@ private:
     int safeMinRideGoal(const HeightHoldInputs &in, int i, float base) const;
 
     // preset tracking
+    bool ignoreTwist_ = false;
     bool havePreset_ = false;
     float preset_[HH_CORNERS] = {0, 0, 0, 0};
     bool presetPending_ = false;

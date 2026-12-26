@@ -10,6 +10,7 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "vehicleSignals.h"
+#include "stance.h"
 #include "components/wheel.h"
 
 static HeightHoldLogic s_logic;
@@ -139,6 +140,7 @@ bool heightHoldAdjustPresetGoals(int goals[4])
 
 void heightHoldLoop()
 {
+    stanceLoop(); // first: end a stance that no longer applies on fresh CAN data
     HeightHoldInputs in;
     memset(&in, 0, sizeof(in));
     in.enabled = heightHoldEnabled();
@@ -153,14 +155,20 @@ void heightHoldLoop()
     in.heightMax = getHeightSensorMax();
     in.canCaution = vehicleSignalsCanCaution();
     const ProfileRaw preset = readProfile(getActiveProfileIndex());
+    const uint8_t stance = stanceGet();
+    float stanceTgt[HH_CORNERS];
+    const bool onStance = stanceTargets(stanceTgt);
     for (int i = 0; i < HH_CORNERS; i++)
     {
         Wheel *w = getWheel(i);
         in.height[i] = w ? w->getLevelValue() : 0.0f;
         in.pressure[i] = w ? w->getPressureValue() : 0.0f;
-        in.minRide[i] = getheightCalMinRide(i);
-        in.targetPreset[i] = (float)preset.pressure[i];
+        // Air out is the one case allowed below the calibrated min-ride floor; normal hold and the
+        // other stances keep it. The stance ends as soon as the car leaves Park.
+        in.minRide[i] = (stance == STANCE_AIR_OUT) ? 0.0f : getheightCalMinRide(i);
+        in.targetPreset[i] = onStance ? stanceTgt[i] : (float)preset.pressure[i];
     }
+    in.ignoreTwist = stance != STANCE_NONE; // stance targets are absolute, not the spot's twist + preset
     in.nowMs = millis();
 
     HeightHoldOutputs out;

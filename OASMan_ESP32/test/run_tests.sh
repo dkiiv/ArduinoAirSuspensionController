@@ -42,3 +42,9 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_vehicle_status.cpp \
     -lm -o "$OUT6"
 "$OUT6"
+
+OUT6="${TMPDIR:-/tmp}/oasman_stance_logic_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    test_stance_logic.cpp \
+    -lm -o "$OUT6"
+"$OUT6"

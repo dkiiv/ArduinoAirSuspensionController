@@ -4,6 +4,7 @@
 #include <VehicleStatus.h>
 #include "../vehicleSignals.h"
 #include "../heightHold.h"
+#include "../stance.h"
 #include "../components/profile_index.h"
 
 #define ble2_new
@@ -759,6 +760,7 @@ void ble_notify()
         }
         vehicle.canCaution = vehicleSignalsCanCaution();
         vehicle.presetIndex = getActiveProfileIndex();
+        vehicle.stance = stanceGet();
         encodeVehicleStatus(statusPacket.args, vehicle);
 
         memcpy(status_characteristic_data, statusPacket.tx(), BTOAS_PACKET_SIZE);
@@ -1101,6 +1103,12 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
                 break;
             }
         }
+        break;
+    }
+    case BTOasIdentifier::STANCECMD:
+    {
+        StanceCommandPacket *sp = (StanceCommandPacket *)packet;
+        stanceRequest(sp->getStance(), sp->getOn());
         break;
     }
     case BTOasIdentifier::CANREPORT:

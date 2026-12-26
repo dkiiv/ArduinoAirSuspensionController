@@ -11,7 +11,7 @@ float HeightHoldLogic::clampf(float v, float lo, float hi) { return v < lo ? lo 
 float HeightHoldLogic::cornerTarget(int i) const
 {
     float t = preset_[i];
-    if (!driving_ && twistValid_)
+    if (!driving_ && twistValid_ && !ignoreTwist_)
         t += twistSign(i) * twistW_;
     float hi = heightMax_ > 0.0f ? heightMax_ : 100.0f;
     return clampf(t, floor_[i], hi); // never target below the min-ride floor (0 when uncalibrated)
@@ -65,6 +65,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     memset(&out, 0, sizeof(out));
     out.state = HH_OFF;
     heightMax_ = in.heightMax > 0.0f ? in.heightMax : 100.0f;
+    ignoreTwist_ = in.ignoreTwist;
 
     // Track the active preset even when the controller is disabled, so enabling it later does not
     // look like a preset change.
