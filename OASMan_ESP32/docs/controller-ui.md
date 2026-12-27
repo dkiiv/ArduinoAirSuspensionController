@@ -80,8 +80,15 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
   `prefers-reduced-motion`; the firmware sets positions directly.
 - **Touch:** primary keys are about 31 x 15 mm (portrait 45 x 23 mm); the Park tool buttons are
   secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
-- **Not yet restyled:** the Manual and Settings screens reuse the legacy upstream pages; only their
-  Back pill and background follow the new theme.
+- **Manual screen:** rebuilt to match the drive screen (`ui_scrManual.*`): own Back pill, centred title,
+  six dark pill cards with up/down chevrons and a centre band showing the corner/axle name and live
+  value (Montserrat Medium 14). Held arrows turn white. Leaving the screen closes all valves.
+- **Settings screen:** the existing options page is re-skinned centrally under `ENABLE_DRIVE_UI`:
+  default theme palette is the OEM+ one (blue `#4C8DFF`, slate `#2A3038`, near-black `#0A0B0D`), section
+  headers are quiet grey, option buttons are dark cards with a hairline border, text fields are dark
+  with a hairline border. Its dropdown already used this dark palette. 1 px separators, radius 12.
+- **Not yet restyled:** the optional key-fob / Wi-Fi update sub-pages still use the legacy layout, and
+  old radio/sand/purple themes in Settings still work (they re-colour the legacy screens only).
 
 ## How it works
 

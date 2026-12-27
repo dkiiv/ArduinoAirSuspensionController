@@ -83,29 +83,12 @@ static void uiEnsureScreens()
     lv_label_set_text(bl, LV_SYMBOL_LEFT);
     lv_obj_center(bl);
     lv_obj_move_foreground(back);
-    // Manual control: the upstream pill screen (corner and axle up/down, hold to move), full screen.
+    // Manual control: restyled six-pill screen (own Back pill, same OEM+ theme).
     manualScreen = lv_obj_create(NULL);
     prepScreen(manualScreen);
     lv_obj_set_style_bg_color(manualScreen, lv_color_hex(0x0A0B0D), 0);
     lv_obj_set_style_bg_opa(manualScreen, LV_OPA_COVER, 0);
-    scrHome.init(manualScreen);
-    lv_obj_t *back2 = lv_obj_create(manualScreen);
-    lv_obj_remove_style_all(back2);
-    lv_obj_set_size(back2, 56, 44);
-    lv_obj_set_pos(back2, 6, 6);
-    lv_obj_set_style_bg_color(back2, lv_color_hex(0x16181B), 0);
-    lv_obj_set_style_bg_opa(back2, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(back2, lv_color_hex(0x24272B), 0);
-    lv_obj_set_style_border_width(back2, 1, 0);
-    lv_obj_set_style_radius(back2, 22, 0);
-    lv_obj_add_flag(back2, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(back2, [](lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) uiOpenDrive(); }, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *bl2 = lv_label_create(back2);
-    lv_obj_set_style_text_font(bl2, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(bl2, lv_color_hex(0xF4F6F7), 0);
-    lv_label_set_text(bl2, LV_SYMBOL_LEFT);
-    lv_obj_center(bl2);
-    lv_obj_move_foreground(back2);
+    scrManual.init(manualScreen);
     lv_screen_load(driveScreen);
 }
 void uiOpenSettings()
@@ -120,7 +103,7 @@ void uiOpenManual()
     if (!manualScreen) return;
     lv_screen_load(manualScreen);
     currentScreen = SCREEN_PRESETS; // the manual screen replaces the old Home/Presets navigation
-    currentScr = &scrHome;
+    currentScr = &scrManual;
 }
 void uiOpenDrive()
 {
@@ -220,7 +203,7 @@ void ui_reinit(void)
         currentScr = nullptr;
         scrDrive.cleanup();
         scrSettings.cleanup();
-        scrHome.cleanup();
+        scrManual.cleanup();
         if (driveScreen) { lv_obj_del(driveScreen); driveScreen = nullptr; }
         if (settingsScreen) { lv_obj_del(settingsScreen); settingsScreen = nullptr; }
         if (manualScreen) { lv_obj_del(manualScreen); manualScreen = nullptr; }
@@ -394,7 +377,7 @@ void screenLoop()
     if (lv_screen_active() == settingsScreen)
         scrSettings.loop();
     else if (lv_screen_active() == manualScreen)
-        scrHome.loop();
+        scrManual.loop();
     else
         scrDrive.loop();
     resetTouchInputFrame();
