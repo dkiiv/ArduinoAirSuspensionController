@@ -55,6 +55,34 @@ between the saved presets (`1` = profile 1, `2` = profile 2, `3` = profile 3; pr
   never lowers the nose). Rear stays at the chosen preset.
 - Air out: `-1`, which always means **0 %**. Ride height is never negative.
 
+## Look and feel (Apple HIG + OEM+ dark)
+
+Styled after Tesla's native settings screen and guided by Apple's Human Interface Guidelines
+(clarity, deference, consistency, restrained colour, legible type, purposeful motion):
+
+- **Canvas and surfaces:** near-black `#0A0B0D` canvas, dark cards `#16181B` with a 1 px hairline
+  `#24272B`, corner radius 14. Elevation is a lighter surface, not a shadow.
+- **Selection by shape, not hue:** the chosen height key is filled white `#F2F4F6` with ink text
+  `#0C0E10`. While a stance sets the heights, the chosen key drops to a 2 px blue `#4C8DFF` outline
+  (it is not where the car is).
+- **One accent colour:** blue `#4C8DFF` = target ticks and the off-state outline. Colour is never the
+  only cue (label + border + fill all change).
+- **Semantic colour kept from the road-sign layout, toned to match:** deep red `#C62828` = Air out,
+  yellow `#F5C400` = a temporary stance (Cheetah, Axle lift). While a stance is on the button goes
+  dark with a 2 px coloured border and coloured text. The hold fill is the same deep red.
+- **Scale:** quiet rail `#30353A`, marks `#6A7178`, needles white `#EDEFF1` with ink letters;
+  riser neutral `#4A5157`, amber `#FFB020` only while the front and rear are apart in a stance.
+- **Type:** Montserrat (SemiBold 30 for keys and the action label, SemiBold 20 for needle letters,
+  Medium 18/16 for messages and secondary). Replaces B612; four subset fonts, controller flash
+  2,634,738 B (about 2.6 KB smaller than with B612).
+- **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
+  linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
+  `prefers-reduced-motion`; the firmware sets positions directly.
+- **Touch:** primary keys are about 31 x 15 mm (portrait 45 x 23 mm); the Park tool buttons are
+  secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
+- **Not yet restyled:** the Manual and Settings screens reuse the legacy upstream pages; only their
+  Back pill and background follow the new theme.
+
 ## How it works
 
 - **CAN bridge** reads speed and gear (listen-only) and sends CANREPORT to the manifold.

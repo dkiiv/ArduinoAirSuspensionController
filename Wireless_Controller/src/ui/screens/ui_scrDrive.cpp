@@ -14,10 +14,10 @@
 #include <cstdio>
 #include <cstring>
 
-LV_FONT_DECLARE(font_b612_30)
-LV_FONT_DECLARE(font_b612_20)
-LV_FONT_DECLARE(font_b612r_18)
-LV_FONT_DECLARE(font_b612r_16)
+LV_FONT_DECLARE(font_mont_30) // Montserrat SemiBold: keys, action label
+LV_FONT_DECLARE(font_mont_20) // Montserrat SemiBold: needle letters
+LV_FONT_DECLARE(font_mont_18) // Montserrat Medium: messages
+LV_FONT_DECLARE(font_mont_16) // Montserrat Medium: secondary
 
 ScrDrive scrDrive;
 
@@ -27,11 +27,14 @@ bool isConnectedToManifold(); // bt/ble.cpp
 static const int kPresetLow = 1, kPresetMed = 2, kPresetHigh = 3;
 static const int kKeyPreset[3] = {kPresetHigh, kPresetMed, kPresetLow};
 
-// Colours (same palette as the mock / the PDF deck).
-static const uint32_t C_BG = 0x1B1E20, C_TEXT = 0xECE9DF, C_DIM = 0xA9AEB0;
-static const uint32_t C_KEY = 0x2A2F32, C_KEY_BD = 0x394044, C_CYAN = 0x35D0E6, C_INK = 0x0B0D0E;
-static const uint32_t C_LINE = 0x4A5256, C_MARK = 0x8A9297, C_GREEN = 0x46D369, C_AMBER = 0xFFB000;
-static const uint32_t C_RED = 0xA3191E, C_RED_ON = 0xFF7A70, C_YELLOW = 0xF5C400, C_YELLOW_DN = 0xC79F00, C_DARK = 0x14171A;
+// OEM+ dark theme (same palette as the mock / the PDF deck): near-black canvas, dark cards with a
+// hairline border, one blue accent for targets and the off-state outline, white for the selection and
+// the needles. Red = Air out, yellow = a temporary stance; dark + coloured border while that stance is on.
+static const uint32_t C_BG = 0x0A0B0D, C_TEXT = 0xF4F6F7, C_DIM = 0xA0A6AC, C_DIS = 0x5B6167;
+static const uint32_t C_KEY = 0x16181B, C_KEY_BD = 0x24272B, C_ACCENT = 0x4C8DFF, C_SEL = 0xF2F4F6, C_INK = 0x0C0E10;
+static const uint32_t C_KEY_DN = 0x262A2E, C_OFF_BG = 0x0F1113, C_OFF_BD = 0x1B1E21;
+static const uint32_t C_RAIL = 0x30353A, C_MARK = 0x6A7178, C_NEEDLE = 0xEDEFF1, C_RISER = 0x4A5157, C_AMBER = 0xFFB020;
+static const uint32_t C_RED = 0xC62828, C_RED_ON = 0xFF6B60, C_YELLOW = 0xF5C400, C_YELLOW_DN = 0xD9AD00, C_ICON = 0xDCE0E4;
 
 static lv_obj_t *box(lv_obj_t *par, int x, int y, int w, int h, uint32_t bg, uint32_t bd, int bw, int radius)
 {
@@ -159,7 +162,7 @@ void ScrDrive::keyLongPressed(int profileIndex)
     const char *name = profileIndex == kPresetLow ? "Low" : (profileIndex == kPresetMed ? "Medium" : (profileIndex == kPresetHigh ? "High" : "preset"));
     static char buf[32];
     snprintf(buf, sizeof(buf), "Saved %s", name);
-    showDialog(buf, lv_color_hex(C_CYAN));
+    showDialog(buf, lv_color_hex(C_ACCENT));
 }
 
 void ScrDrive::keyClicked(int profileIndex)
@@ -225,37 +228,37 @@ void ScrDrive::build()
     static const char *kNames[3] = {"High", "Medium", "Low"};
     for (int i = 0; i < 3; i++)
     {
-        keys[i] = box(root, keyX_, keyTop_[i], keyW_, keyH_, C_KEY, C_KEY_BD, 2, 6);
+        keys[i] = box(root, keyX_, keyTop_[i], keyW_, keyH_, C_KEY, C_KEY_BD, 1, 14);
         lv_obj_add_flag(keys[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(keys[i], lv_color_hex(0x4A5A63), LV_PART_MAIN | LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(keys[i], lv_color_hex(C_KEY_DN), LV_PART_MAIN | LV_STATE_PRESSED);
         lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
-        keyLbl[i] = label(keys[i], &font_b612_30, C_TEXT);
+        keyLbl[i] = label(keys[i], &font_mont_30, C_TEXT);
         lv_label_set_text(keyLbl[i], kNames[i]);
         lv_obj_center(keyLbl[i]);
     }
 
     // Scale: line, four detent marks (-1, 0, 1, 2), target ticks, the riser, then the needles on top.
-    line = box(root, scaleX_ + 35, scaleY_ + 12, 6, lineH_, C_LINE, C_LINE, 0, 0);
+    line = box(root, scaleX_ + 36, scaleY_ + 12, 4, lineH_, C_RAIL, C_RAIL, 0, 0);
     for (int i = 0; i < 4; i++)
     {
         const bool end = (i == 0 || i == 3);
         marks[i] = box(root, scaleX_ + (end ? 28 : 22), scaleY_ + pts_[i] - 1, end ? 20 : 32, 2, C_MARK, C_MARK, 0, 0);
     }
-    tickF = box(root, scaleX_ + 0, 0, 22, 4, C_CYAN, C_CYAN, 0, 0);
-    tickR = box(root, scaleX_ + 54, 0, 22, 4, C_CYAN, C_CYAN, 0, 0);
-    riser = box(root, scaleX_ + 35, 0, 6, 0, C_GREEN, C_GREEN, 0, 0);
-    needleF = box(root, scaleX_ + 8, 0, 33, 24, C_GREEN, C_GREEN, 0, 0);
-    needleR = box(root, scaleX_ + 35, 0, 33, 24, C_GREEN, C_GREEN, 0, 0);
-    lv_obj_t *lf = label(needleF, &font_b612_20, C_INK);
+    tickF = box(root, scaleX_ + 0, 0, 22, 4, C_ACCENT, C_ACCENT, 0, 0);
+    tickR = box(root, scaleX_ + 54, 0, 22, 4, C_ACCENT, C_ACCENT, 0, 0);
+    riser = box(root, scaleX_ + 36, 0, 4, 0, C_RISER, C_RISER, 0, 0);
+    needleF = box(root, scaleX_ + 8, 0, 33, 24, C_NEEDLE, C_NEEDLE, 0, 0);
+    needleR = box(root, scaleX_ + 35, 0, 33, 24, C_NEEDLE, C_NEEDLE, 0, 0);
+    lv_obj_t *lf = label(needleF, &font_mont_20, C_INK);
     lv_label_set_text(lf, "F");
     lv_obj_center(lf);
-    lv_obj_t *lr = label(needleR, &font_b612_20, C_INK);
+    lv_obj_t *lr = label(needleR, &font_mont_20, C_INK);
     lv_label_set_text(lr, "R");
     lv_obj_center(lr);
 
     // Action button: fill first (bottom layer), the label on top.
-    act = box(root, actX_, actY_, actW_, actH_, C_BG, 0x737C81, 3, 6);
+    act = box(root, actX_, actY_, actW_, actH_, C_KEY, C_KEY_BD, 1, 14);
     lv_obj_add_flag(act, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(act, actEventCb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(act, actEventCb, LV_EVENT_RELEASED, NULL);
@@ -263,10 +266,10 @@ void ScrDrive::build()
     fill = box(act, 0, 0, 10, 0, C_RED, C_RED, 0, 0);
     lv_obj_add_flag(fill, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(fill, LV_OBJ_FLAG_CLICKABLE);
-    actLbl = label(act, &font_b612_30, C_TEXT);
+    actLbl = label(act, &font_mont_30, C_TEXT);
     lv_obj_center(actLbl);
 
-    msg = label(root, &font_b612r_18, C_TEXT);
+    msg = label(root, &font_mont_18, C_DIM);
     lv_obj_set_width(msg, actW_);
     lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
     lv_obj_set_pos(msg, actX_, actY_ + actH_ / 2 - 30);
@@ -275,7 +278,7 @@ void ScrDrive::build()
 
     // Park-only: Manual (icon only: two stacked chevrons, raise or lower) and Settings (gear),
     // sharing 25 % of the action area under / beside Air out.
-    manualBtn = box(root, manX_, manY_, manW_, manH_, C_BG, 0x737C81, 3, 6);
+    manualBtn = box(root, manX_, manY_, manW_, manH_, C_KEY, C_KEY_BD, 1, 14);
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(manualBtn, manualEventCb, LV_EVENT_CLICKED, NULL);
     {
@@ -284,8 +287,8 @@ void ScrDrive::build()
         const lv_font_t *f = land_ ? &lv_font_montserrat_24 : &lv_font_montserrat_16;
         lv_obj_set_style_text_font(up, f, 0);
         lv_obj_set_style_text_font(dn, f, 0);
-        lv_obj_set_style_text_color(up, lv_color_hex(C_TEXT), 0);
-        lv_obj_set_style_text_color(dn, lv_color_hex(C_TEXT), 0);
+        lv_obj_set_style_text_color(up, lv_color_hex(C_ICON), 0);
+        lv_obj_set_style_text_color(dn, lv_color_hex(C_ICON), 0);
         lv_label_set_text(up, LV_SYMBOL_UP);
         lv_label_set_text(dn, LV_SYMBOL_DOWN);
         lv_obj_align(up, LV_ALIGN_TOP_MID, 0, land_ ? 5 : 2);
@@ -293,12 +296,12 @@ void ScrDrive::build()
     }
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_HIDDEN);
 
-    setBtn = box(root, setX_, setY_, setW_, setH_, C_BG, 0x737C81, 3, 6);
+    setBtn = box(root, setX_, setY_, setW_, setH_, C_KEY, C_KEY_BD, 1, 14);
     lv_obj_add_flag(setBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(setBtn, settingsEventCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *sg = lv_label_create(setBtn);
     lv_obj_set_style_text_font(sg, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(sg, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_text_color(sg, lv_color_hex(C_ICON), 0);
     lv_label_set_text(sg, LV_SYMBOL_SETTINGS);
     lv_obj_center(sg);
     lv_obj_add_flag(setBtn, LV_OBJ_FLAG_HIDDEN);
@@ -422,11 +425,12 @@ void ScrDrive::render()
     {
         const bool isChosen = (!off && chosen_ == (uint8_t)kKeyPreset[i]);
         uint32_t bg = C_KEY, bd = C_KEY_BD, txt = C_TEXT;
-        if (off) { bg = C_BG; bd = C_KEY_BD; txt = C_DIM; }
-        else if (isChosen && !slot_.engaged) { bg = C_CYAN; bd = C_CYAN; txt = C_INK; }
-        else if (isChosen) { bg = C_KEY; bd = C_CYAN; txt = C_TEXT; }
+        int bw = 1;
+        if (off) { bg = C_OFF_BG; bd = C_OFF_BD; txt = C_DIS; }
+        else if (isChosen && !slot_.engaged) { bg = C_SEL; bd = C_SEL; txt = C_INK; }
+        else if (isChosen) { bg = C_KEY; bd = C_ACCENT; txt = C_TEXT; bw = 2; }
         styleBg(keys[i], bg);
-        styleBd(keys[i], bd, 2);
+        styleBd(keys[i], bd, bw);
         styleTxt(keyLbl[i], txt);
     }
 
@@ -447,9 +451,9 @@ void ScrDrive::render()
         lv_obj_set_y(needleF, f - 12);
         lv_obj_set_y(needleR, r - 12);
         lv_obj_set_y(riser, (f < r ? f : r) - 3);
-        lv_obj_set_size(riser, 6, (f > r ? f - r : r - f) + 6);
+        lv_obj_set_size(riser, 4, (f > r ? f - r : r - f) + 6);
         const bool split = slot_.engaged && (f > r ? f - r : r - f) > 2;
-        styleBg(riser, split ? C_AMBER : C_GREEN);
+        styleBg(riser, split ? C_AMBER : C_RISER);
         lv_obj_set_y(tickF, scaleY_ + yOfLevel(tF_, pts_) - 2);
         lv_obj_set_y(tickR, scaleY_ + yOfLevel(tR_, pts_) - 2);
     }
@@ -474,15 +478,15 @@ void ScrDrive::render()
         const bool on = slot_.engaged;
         const bool holding = air && !on && hold_ > 0.0f;
 
-        uint32_t bg = C_BG, bd = 0x737C81, txt = C_TEXT;
-        if (holding) { bg = C_DARK; bd = C_RED_ON; txt = C_RED_ON; }
-        else if (air && !on) { bg = C_RED; bd = 0xFFFFFF; txt = 0xFFFFFF; }
-        else if (!air && !on) { bg = C_YELLOW; bd = 0x000000; txt = 0x000000; }
-        else if (air && on) { bg = C_DARK; bd = C_RED_ON; txt = C_RED_ON; }
-        else { bg = C_DARK; bd = C_YELLOW; txt = C_YELLOW; }
+        uint32_t bg = C_KEY, bd = C_KEY_BD, txt = C_TEXT;
+        if (holding) { bg = C_KEY; bd = C_RED_ON; txt = 0xFFFFFF; } // label sits over the red hold fill
+        else if (air && !on) { bg = C_RED; bd = C_RED; txt = 0xFFFFFF; }
+        else if (!air && !on) { bg = C_YELLOW; bd = C_YELLOW; txt = C_INK; }
+        else if (air && on) { bg = C_KEY; bd = C_RED_ON; txt = C_RED_ON; }
+        else { bg = C_KEY; bd = C_YELLOW; txt = C_YELLOW; }
         styleBg(act, bg);
-        styleBd(act, bd, on || holding ? 4 : 3);
-        lv_obj_set_style_bg_color(act, lv_color_hex(air ? (on ? C_RED : C_DARK) : (on ? C_YELLOW : C_YELLOW_DN)), LV_PART_MAIN | LV_STATE_PRESSED);
+        styleBd(act, bd, (on || holding) ? 2 : 1);
+        lv_obj_set_style_bg_color(act, lv_color_hex(air ? (on ? C_RED : C_KEY) : (on ? C_YELLOW : C_YELLOW_DN)), LV_PART_MAIN | LV_STATE_PRESSED);
         styleTxt(actLbl, txt);
 
         const char *label = "Air out";
