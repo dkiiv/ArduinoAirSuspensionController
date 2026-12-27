@@ -47,4 +47,12 @@ OUT6="${TMPDIR:-/tmp}/oasman_stance_logic_tests"
 g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_stance_logic.cpp \
     -lm -o "$OUT6"
+
+OUT7="${TMPDIR:-/tmp}/oasman_web_controller_compat_tests"
+# -Wno-sign-compare: BTOas.cpp is upstream firmware code; keep -Werror for the test itself.
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-sign-compare -O1 \
+    -I stubs_bt -I ../../ESP32_SHARED_LIBS/src -I ../src -I ../src/components \
+    ../../ESP32_SHARED_LIBS/src/BTOas.cpp test_web_controller_compat.cpp \
+    -lm -o "$OUT7"
+"$OUT7"
 "$OUT6"
