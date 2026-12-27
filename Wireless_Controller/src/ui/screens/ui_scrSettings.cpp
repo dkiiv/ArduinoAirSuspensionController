@@ -346,9 +346,12 @@ void ScrSettings::init(lv_obj_t *parent)
 #else
     // Drive UI is full screen (no statusbar); the top row sits at y=6 like the Back pill.
     // Shared geometry: ui.cpp / harness.cpp place Back in the left third with the same numbers.
+    // The drive UI is full screen — it draws no navbar or statusbar — so the settings pages get
+    // the whole screen height. (Subtracting NAVBAR_HEIGHT / STATUSBAR_HEIGHT here reserved the
+    // legacy chrome and left a dead black band at the bottom of every settings page.)
     const SettingsTopRowGeometry topRow = settingsTopRowGeometry(scrW);
     const int topInset = 0;
-    const int usableH = scrH - NAVBAR_HEIGHT - STATUSBAR_HEIGHT;
+    const int usableH = scrH;
     const int containerW = scrW;
     const int menuBarHeight = topRow.y + topRow.h + topRow.x;
 #endif
@@ -412,6 +415,7 @@ void ScrSettings::init(lv_obj_t *parent)
     lv_obj_set_flex_flow(pages_container, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollbar_mode(pages_container, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_scroll_dir(pages_container, LV_DIR_VER);
+    lv_obj_set_style_pad_bottom(pages_container, topRow.x, 0); // keep the last row off the screen edge
 
     this->settingsPageCount = 0;
     for (int i = 0; i < kSettingsMaxPages; i++) {
