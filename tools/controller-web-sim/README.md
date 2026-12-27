@@ -58,7 +58,10 @@ The manifests are not modified by this tool.
 ## Real Settings screen (both builds)
 
 The real `ui_scrSettings.cpp` (+ colorpicker, `option.cpp`, `radioOption.cpp`) is compiled into
-the WASM. The Drive gear opens it; its Back pill returns to Drive. Sections: Status, Game
+the WASM. The Drive gear opens it; its Back pill returns to Drive. Back and the section dropdown
+share one top row (Back = left third, dropdown = right two thirds), using the same
+`settingsTopRowGeometry()` numbers in `ui.cpp` (firmware), `harness.cpp` (WASM) and
+`ui_scrSettings.cpp`, in landscape and portrait. Sections: Status, Game
 Controller, Basic settings (maintain height / rise on start / safety mode / key fob / AI data),
 Levelling Mode, Auxillary Output, Units, Screen Settings (dim, preset buttons, theme presets and
 custom color picker), Config (bag max, passkey, shutoff, compressor on/off PSI, sensor rating,

@@ -1065,16 +1065,18 @@ static void uiEnsureScreens()
     settingsScreen = lv_obj_create(NULL);
     prepScreen(settingsScreen);
     scrSettings.init(settingsScreen);
-    // Back to the drive screen (same pill as ui.cpp).
+    // Back to the drive screen (same pill as ui.cpp; geometry from settingsTopRowGeometry so
+    // firmware and WASM match: left third of the top row, aligned with the section dropdown).
+    const SettingsTopRowGeometry row = settingsTopRowGeometry(getScreenWidth());
     lv_obj_t *back = lv_obj_create(settingsScreen);
     lv_obj_remove_style_all(back);
-    lv_obj_set_size(back, 56, 44);
-    lv_obj_set_pos(back, 6, 6);
+    lv_obj_set_size(back, row.backW, row.h);
+    lv_obj_set_pos(back, row.x, row.y);
     lv_obj_set_style_bg_color(back, lv_color_hex(0x16181B), 0);
     lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(back, lv_color_hex(0x24272B), 0);
     lv_obj_set_style_border_width(back, 1, 0);
-    lv_obj_set_style_radius(back, 22, 0);
+    lv_obj_set_style_radius(back, row.h / 2, 0);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, [](lv_event_t *e) {
         if (lv_event_get_code(e) == LV_EVENT_CLICKED)
