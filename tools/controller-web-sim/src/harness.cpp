@@ -500,9 +500,10 @@ void sendRestPacket(BTOasPacket *packet)
 }
 
 // ───────────────────────────── util shims / controller preferences ─────────────────────────────
-int getScreenWidth() { return DISPLAY_WIDTH; }
-int getScreenHeight() { return DISPLAY_HEIGHT; }
-bool isLandscape() { return DISPLAY_WIDTH > DISPLAY_HEIGHT; }
+static int g_dispW = DISPLAY_WIDTH, g_dispH = DISPLAY_HEIGHT; // logical size; swapped by the orientation toggle
+int getScreenWidth() { return g_dispW; }
+int getScreenHeight() { return g_dispH; }
+bool isLandscape() { return g_dispW > g_dispH; }
 float getScaleX() { return getScreenWidth() / 240.0f; }
 float getScaleY() { return getScreenHeight() / 240.0f; }
 int getBaseWidth() { return 240; }
@@ -1148,9 +1149,10 @@ void ui_reinit()
 }
 
 // ───────────────────────────── LVGL port ─────────────────────────────
-static uint16_t g_fb[DISPLAY_WIDTH * DISPLAY_HEIGHT];
+static uint16_t g_fb[DISPLAY_WIDTH * DISPLAY_HEIGHT]; // 153600 px in both orientations
 static uint16_t g_drawBuf1[DISPLAY_WIDTH * 40];
 static uint16_t g_drawBuf2[DISPLAY_WIDTH * 40];
+static lv_display_t *g_disp = nullptr;
 static uint32_t g_frameGen = 0;
 
 static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
@@ -1159,14 +1161,14 @@ static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     const uint16_t *src = (const uint16_t *)px_map;
     for (int32_t y = area->y1; y <= area->y2; y++)
     {
-        if (y < 0 || y >= DISPLAY_HEIGHT)
+        if (y < 0 || y >= g_dispH)
             continue;
         const int32_t x0 = area->x1 < 0 ? 0 : area->x1;
-        const int32_t x1 = area->x2 >= DISPLAY_WIDTH ? DISPLAY_WIDTH - 1 : area->x2;
+        const int32_t x1 = area->x2 >= g_dispW ? g_dispW - 1 : area->x2;
         if (x1 < x0 || w <= 0)
             continue;
         const uint16_t *row = src + (size_t)(y - area->y1) * (size_t)w;
-        memcpy(&g_fb[y * DISPLAY_WIDTH + x0], row + (x0 - area->x1), (size_t)(x1 - x0 + 1) * sizeof(uint16_t));
+        memcpy(&g_fb[y * g_dispW + x0], row + (x0 - area->x1), (size_t)(x1 - x0 + 1) * sizeof(uint16_t));
     }
     g_frameGen++;
     lv_display_flush_ready(disp);
@@ -1190,7 +1192,8 @@ SIM_EXPORT void sim_init()
     lv_init();
     lv_tick_set_cb(tickCb);
 
-    lv_display_t *disp = lv_display_create(DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    lv_display_t *disp = lv_display_create(g_dispW, g_dispH);
+    g_disp = disp;
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(disp, flushCb);
     lv_display_set_buffers(disp, g_drawBuf1, g_drawBuf2, sizeof(g_drawBuf1), LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -1374,6 +1377,23 @@ SIM_EXPORT void sim_set_speed(float mph)
 }
 
 SIM_EXPORT uintptr_t sim_fb_ptr() { return (uintptr_t)g_fb; }
+// Test/demo only: logical orientation toggle (the live page is fixed to 480x320 landscape).
+// Mirrors the firmware path: rotation preference -> hardware MADCTL -> reinitializeScreens().
+SIM_EXPORT void sim_set_landscape(int land)
+{
+    const int wantW = land ? 480 : 320, wantH = land ? 320 : 480;
+    g_screenRotation = land ? 1 : 0;
+    if (g_dispW == wantW && g_dispH == wantH)
+        return;
+    g_dispW = wantW;
+    g_dispH = wantH;
+    if (g_disp) lv_display_set_resolution(g_disp, wantW, wantH);
+    g_touchDown = false;
+    g_touchX = g_touchY = 0;
+    ui_reinit();
+    lv_timer_handler();
+}
+SIM_EXPORT int sim_landscape() { return g_dispW > g_dispH ? 1 : 0; }
 SIM_EXPORT uint32_t sim_frame_gen() { return g_frameGen; }
 SIM_EXPORT uint32_t sim_settings_count() { return g_settingsClicks; }
 
@@ -1431,7 +1451,7 @@ SIM_EXPORT const char *sim_state_json()
              "\"p0\":[%d,%d,%d,%d],\"p4\":[%d,%d,%d,%d],"
              "\"cfg\":{\"bagMax\":%u,\"shutoff\":%u,\"on\":%u,\"off\":%u,\"flags\":%u,\"sensorMax\":%u,\"stretchBelow\":%u,"
              "\"stretch\":%u,\"crank\":%u,\"auxMode\":%u,\"auxUnit\":%u,\"auxTime\":%u,\"auxInterval\":%u},"
-             "\"statusText\":\"%s\"}",
+             "\"statusText\":\"%s\",\"dispW\":%d,\"dispH\":%d}",
              g_live ? "live" : "fake", isConnectedToManifold() ? 1 : 0, g_bleConnected ? 1 : 0, (int)g_authResult,
              car::can ? 1 : 0, dispGear, dispMph, dispStance,
              preset, presetName, (unsigned)scrDrive.chosenPreset(), g_lastAirup, g_lastSave,
@@ -1459,6 +1479,6 @@ SIM_EXPORT const char *sim_state_json()
              (unsigned)util_configValues._auxillaryOutputConfig()->timeUnit,
              (unsigned)util_configValues._auxillaryOutputConfig()->time,
              (unsigned)util_configValues._auxillaryOutputConfig()->interval,
-             util_statusRequestPacket.getStatus().c_str());
+             util_statusRequestPacket.getStatus().c_str(), g_dispW, g_dispH);
     return buf;
 }

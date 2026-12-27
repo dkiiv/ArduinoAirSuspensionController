@@ -19,6 +19,7 @@
   .gears { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; }
   .gears button { background:#1c1f24; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 0; font-weight:600; cursor:pointer; }
   .gears button.on { background:var(--accent); border-color:var(--accent); color:#0b0c0e; }
+  .gears.two { grid-template-columns:repeat(2, 1fr); }
   .check { display:flex; align-items:center; gap:8px; margin:8px 0; color:var(--text); }
   .check input { accent-color:var(--accent); width:16px; height:16px; }
   .readout { font:12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--dim); white-space:pre-wrap; border-top:1px solid var(--line); padding-top:12px; margin-top:4px; }
@@ -58,6 +59,13 @@
       <label class="check"><input id="can" type="checkbox" checked><span>CAN bridge data (uncheck to lose CAN)</span></label>
       <label class="check"><input id="disc" type="checkbox"><span>Disconnect BLE (offline)</span></label>
     </div>
+    <div class="row">
+      <label class="lbl"><span>Orientation (test/demo only)</span></label>
+      <div class="gears two" id="orient">
+        <button data-land="1" class="on">Landscape</button>
+        <button data-land="0">Portrait</button>
+      </div>
+    </div>
     <div class="readout" id="readout">loading…</div>
   </div>
   <div class="stage">
@@ -82,6 +90,26 @@
   var toast = document.getElementById('toast');
   var status = document.getElementById('status');
   var gearNames = ['', 'P', 'R', 'N', 'D'];
+  var orient = document.getElementById('orient');
+
+  // 2x crisp pixels, scaled down to the pane / viewport so portrait (320x480) fits on screen too.
+  function fitCanvas() {
+    var cw = W * 2, ch = H * 2;
+    var phone = window.innerWidth <= 900;
+    var availW = Math.max(120, (phone ? window.innerWidth : window.innerWidth - 380) - (phone ? 24 : 48));
+    var availH = Math.max(160, window.innerHeight - 60);
+    var sc = Math.min(1, availW / cw, availH / ch);
+    canvas.style.width = Math.round(cw * sc) + 'px';
+    canvas.style.height = Math.round(ch * sc) + 'px';
+  }
+  function setScreenSize(w, h) {
+    if (w === W && h === H) return;
+    W = w; H = h;
+    canvas.width = w; canvas.height = h;
+    img = ctx.createImageData(W, H);
+    fitCanvas();
+  }
+  window.addEventListener('resize', fitCanvas);
 
   var mod = null, lastGen = -1, lastT = 0, uiSyncing = false;
   var touchDown = false, releaseAt = 0, lastX = 0, lastY = 0;
@@ -118,6 +146,9 @@
     if (!mod) return;
     var st = JSON.parse(mod.UTF8ToString(mod._sim_state_json()));
     syncControls(st);
+    if (st.dispW && st.dispH) setScreenSize(st.dispW, st.dispH);
+    var ob = orient.querySelectorAll('button');
+    for (var j = 0; j < ob.length; j++) ob[j].classList.toggle('on', (ob[j].dataset.land === '1') === (st.dispW > st.dispH));
     var toastMs = mod._sim_toast_ms();
     var text = mod.UTF8ToString(mod._sim_toast_text());
     if (text && toastMs > 0) {
@@ -136,7 +167,7 @@
       'front ' + st.front.toFixed(1) + '%   rear ' + st.rear.toFixed(1) + '%\n' +
       'wheels [' + st.w.map(function (v) { return v.toFixed(1); }).join(', ') + ']\n' +
       'link ' + (st.linked ? 'up' : 'down') + '   can ' + (st.can ? 'ok' : 'lost') + '   settings taps ' + st.settings;
-    status.textContent = 'LVGL 480×320 · ' + st.mode + ' · packets ' + st.packets + ' · frame ' + st.frame;
+    status.textContent = 'LVGL ' + W + '×' + H + ' · ' + st.mode + ' · packets ' + st.packets + ' · frame ' + st.frame;
   }
 
   var lastStepAt = 0, errorLogged = false;
@@ -204,12 +235,17 @@
   });
   canBox.addEventListener('change', function () { if (mod) { mod._sim_set_can(canBox.checked ? 1 : 0); syncFromSim(); } });
   discBox.addEventListener('change', function () { if (mod) { mod._sim_set_linked(discBox.checked ? 0 : 1); syncFromSim(); } });
+  orient.addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b || !mod) return;
+    mod._sim_set_landscape(Number(b.dataset.land)); syncFromSim();
+  });
 
   window.SIM = {
     touch: function (x, y, pressed) { if (mod) mod._sim_touch(pressed === undefined ? 1 : (pressed ? 1 : 0), x, y); },
     state: function () { return mod ? JSON.parse(mod.UTF8ToString(mod._sim_state_json())) : null; },
     module: function () { return mod; },
     setPreset: function (idx) { if (mod) { mod._sim_set_preset(idx); syncFromSim(); } },
+    setOrientation: function (land) { if (mod) { mod._sim_set_landscape(land ? 1 : 0); syncFromSim(); } },
     // Deterministic time pump (tests / capture): runs `ms` of simulated time now, ignoring rAF,
     // which browsers pause in hidden tabs. Fires the same touch releases the real loop would.
     advance: function (ms) {
@@ -241,6 +277,7 @@
     mod = m;
     mod._sim_init();
     syncFromSim();
+    fitCanvas();
   }).catch(function (err) {
     readout.textContent = 'failed to start: ' + err;
     console.error(err);
