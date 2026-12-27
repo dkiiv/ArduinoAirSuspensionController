@@ -436,6 +436,8 @@ LAYOUTS.c = (() => {
 .lay-c.land .c-pill .lab{top:39px;height:44px}
 .lay-c .c-pill .lab .nm{font:500 16px/18px Montserrat,sans-serif;color:#A0A6AC}
 .lay-c .c-pill .lab .vl{font:600 20px/22px Montserrat,sans-serif;color:#F4F6F7}
+/* Decorative overlay text must never intercept a tap (the centred title overlaps the Back pill's column). */
+.lay-c .c-mtitle,.lay-c .c-settitle,.lay-c .c-setnote{pointer-events:none}
 .lay-c .c-p1{left:12px;top:74px}.lay-c .c-p2{left:114px;top:74px}.lay-c .c-p3{left:216px;top:74px}
 .lay-c .c-p4{left:12px;top:252px}.lay-c .c-p5{left:114px;top:252px}.lay-c .c-p6{left:216px;top:252px}
 .lay-c.land .c-p1{left:16px;top:58px}.lay-c.land .c-p2{left:170px;top:58px}.lay-c.land .c-p3{left:324px;top:58px}
@@ -530,10 +532,12 @@ LAYOUTS.c = (() => {
           top(tickF, yOf(SIM.levelOf(s.targetFront), pts) - 2);
           top(tickR, yOf(SIM.levelOf(s.targetRear), pts) - 2);
 
-          if (s.mode !== 'park' && view !== 'drive') view = 'drive'; // the tools only exist in Park
-          // Manual and Settings are not speed-dependent: show them in Park and when speed data is lost;
-          // hidden while offline or while moving with valid data.
-          const showTools = !off && view === 'drive' && (s.mode === 'park' || s.mode === 'nodata');
+          // Manual and Settings are not speed-dependent: reachable in Park and whenever speed data
+          // is lost (NoData) - the suspension must stay controllable if the CAN bridge fails. Hidden
+          // only while offline or while moving with valid data.
+          const toolsAllowed = !off && (s.mode === 'park' || s.mode === 'nodata');
+          if (!toolsAllowed && view !== 'drive') view = 'drive';
+          const showTools = view === 'drive' && toolsAllowed;
           put(scr, '.tools', showTools);
           show(manBtn, showTools);
           show(set, showTools);

@@ -27,7 +27,9 @@ heights (commanded preset plus spot twist); they read as one line when the car i
 a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
 
 **Park tools (icons only, no words):** shown in Park and whenever speed data is lost (NoData); they are
-not speed-dependent. Hidden while moving with valid data, or while offline. The action area splits 75 % / 12.5 % / 12.5 %.
+not speed-dependent. Hidden while moving with valid data, or while offline. In NoData both screens
+stay fully usable (Manual drives the valves over BLE only), so the suspension can still be controlled
+if the CAN bridge fails. The action area splits 75 % / 12.5 % / 12.5 %.
 Landscape (right column 172 x 304): Air out is 172 x 228 and two 86 x 76 buttons sit under it.
 Portrait (bottom band 296 x 104): Air out is 218 x 104 and two 74 x 52 buttons are stacked beside it.
 - **Manual** shows two stacked chevrons (LV_SYMBOL_UP over LV_SYMBOL_DOWN: raise or lower) and opens
