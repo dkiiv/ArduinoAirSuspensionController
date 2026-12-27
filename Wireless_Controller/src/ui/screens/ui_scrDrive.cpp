@@ -115,8 +115,18 @@ static int yOfLevel(float lv, const int pts[4])
 
 static void keyEventCb(lv_event_t *e)
 {
+    const lv_event_code_t code = lv_event_get_code(e);
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (code == LV_EVENT_CLICKED)
+        scrDrive.keyClicked(kKeyPreset[i]);
+    else if (code == LV_EVENT_LONG_PRESSED)
+        scrDrive.keyLongPressed(kKeyPreset[i]);
+}
+
+static void manualEventCb(lv_event_t *e)
+{
     if (lv_event_get_code(e) == LV_EVENT_CLICKED)
-        scrDrive.keyClicked(kKeyPreset[(int)(intptr_t)lv_event_get_user_data(e)]);
+        uiOpenManual();
 }
 
 static void actEventCb(lv_event_t *e)
@@ -137,8 +147,25 @@ static void settingsEventCb(lv_event_t *e)
         uiOpenSettings();
 }
 
+void ScrDrive::keyLongPressed(int profileIndex)
+{
+    suppressClickUntil = millis() + 400u; // the release after a hold must not also load the preset
+    if (mode_ != drive::Mode::Park || !linked_)
+        return; // saving a preset is a Park-only action
+    SaveCurrentPressuresToProfilePacket save(profileIndex);
+    sendRestPacket(&save);
+    PresetPacket refresh(profileIndex, 0, 0, 0, 0); // read the saved values back for the scale
+    sendRestPacket(&refresh);
+    const char *name = profileIndex == kPresetLow ? "Low" : (profileIndex == kPresetMed ? "Medium" : (profileIndex == kPresetHigh ? "High" : "preset"));
+    static char buf[32];
+    snprintf(buf, sizeof(buf), "Saved %s", name);
+    showDialog(buf, lv_color_hex(C_CYAN));
+}
+
 void ScrDrive::keyClicked(int profileIndex)
 {
+    if ((int32_t)(millis() - suppressClickUntil) < 0)
+        return; // this release belongs to a long-press save
     AirupQuickPacket pkt(profileIndex);
     sendRestPacket(&pkt);
     currentPreset = profileIndex + 1;
@@ -181,14 +208,16 @@ void ScrDrive::build()
         keyX_ = 8; keyW_ = 200; keyH_ = 96; keyTop_[0] = 8; keyTop_[1] = 112; keyTop_[2] = 216;
         scaleX_ = 216; scaleY_ = 8; lineH_ = 280; pts_[0] = 284; pts_[1] = 248; pts_[2] = 144; pts_[3] = 40;
         actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 248;
-        setX_ = 300; setY_ = 264; setW_ = 172; setH_ = 48;
+        manX_ = 300; manY_ = 264; manW_ = 82; manH_ = 48;
+        setX_ = 390; setY_ = 264; setW_ = 82; setH_ = 48;
     }
     else
     {
         keyX_ = 12; keyW_ = 212; keyH_ = 108; keyTop_[0] = 12; keyTop_[1] = 128; keyTop_[2] = 244;
         scaleX_ = 232; scaleY_ = 12; lineH_ = 316; pts_[0] = 316; pts_[1] = 274; pts_[2] = 158; pts_[3] = 42;
         actX_ = 12; actY_ = 364; actW_ = 296; actH_ = 104; actHPark_ = 104;
-        setX_ = 260; setY_ = 364; setW_ = 48; setH_ = 104;
+        manX_ = 260; manY_ = 364; manW_ = 48; manH_ = 48;
+        setX_ = 260; setY_ = 420; setW_ = 48; setH_ = 48;
     }
 
     static const char *kNames[3] = {"High", "Medium", "Low"};
@@ -198,6 +227,7 @@ void ScrDrive::build()
         lv_obj_add_flag(keys[i], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(keys[i], lv_color_hex(0x4A5A63), LV_PART_MAIN | LV_STATE_PRESSED);
         lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         keyLbl[i] = label(keys[i], &font_b612_30, C_TEXT);
         lv_label_set_text(keyLbl[i], kNames[i]);
         lv_obj_center(keyLbl[i]);
@@ -241,6 +271,15 @@ void ScrDrive::build()
     lv_obj_add_flag(msg, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(msg, LV_OBJ_FLAG_CLICKABLE);
 
+    // Park-only: Manual (upstream-style corner/axle pills) and Settings, side by side below Air out.
+    manualBtn = box(root, manX_, manY_, manW_, manH_, C_BG, 0x737C81, 3, 6);
+    lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(manualBtn, manualEventCb, LV_EVENT_CLICKED, NULL);
+    manualLbl = label(manualBtn, &font_b612r_18, C_TEXT);
+    lv_label_set_text(manualLbl, "Manual");
+    lv_obj_center(manualLbl);
+    lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_HIDDEN);
+
     setBtn = box(root, setX_, setY_, setW_, setH_, C_BG, 0x737C81, 3, 6);
     lv_obj_add_flag(setBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(setBtn, settingsEventCb, LV_EVENT_CLICKED, NULL);
@@ -260,6 +299,7 @@ void ScrDrive::cleanup()
     for (int i = 0; i < 4; i++) marks[i] = nullptr;
     line = riser = tickF = tickR = needleF = needleR = nullptr;
     act = actLbl = fill = msg = setBtn = nullptr;
+    manualBtn = manualLbl = nullptr;
     haveSig_ = false;
 }
 
@@ -474,8 +514,11 @@ void ScrDrive::render()
         lv_obj_set_y(msg, actY_ + (colH - mh) / 2);
     }
 
-    // --- Settings: Park only ---
-    disp(setBtn, park && !off);
+    // --- Manual and Settings: Park only (never while disconnected) ---
+    const bool showParkTools = park && !off;
+    disp(setBtn, showParkTools);
+    disp(manualBtn, showParkTools);
+    setText(manualLbl, land_ ? "Manual" : "Man"); // the narrow portrait column fits the short form only
 }
 
 #endif /* !SCREEN_MODE_CIRCLE */

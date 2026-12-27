@@ -41,6 +41,7 @@ void safetyModeMsgBoxCheck();
 #if ENABLE_DRIVE_UI
 // Switch between the drive screen and the Settings screen (full-screen, no tab bar).
 void uiOpenSettings();
+void uiOpenManual();
 void uiOpenDrive();
 #endif
 

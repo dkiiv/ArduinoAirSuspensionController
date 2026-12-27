@@ -26,9 +26,23 @@ The scale between the keys and the button shows where the car is: a line with fo
 heights (commanded preset plus spot twist); they read as one line when the car is level and split in
 a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
 
-**Settings** appears as a small button in Park only (bottom-right). The legacy Settings screen opens
-full-screen with a Back button in its top-left corner. With `ENABLE_DRIVE_UI 1` the old Home (manual
-valves) and Presets tabs are not built; driving heights come from the three keys.
+**Park tools:** in Park only, two buttons sit beside the Air out button (beside it is not needed while
+moving). In landscape they are a row under Air out: **Manual** and **Settings** (gears icon), 82 x 48
+each. In portrait they are two 48 x 48 buttons stacked in the right column ("Man" / gear).
+
+- **Manual** opens the upstream manual-control screen full screen, with a Back button top-left:
+  the six hold-to-move pills (front driver, front axle, front passenger / rear driver, rear axle,
+  rear passenger) that drive the valves directly through the valve-control characteristic, exactly as
+  the old Home tab did. Like upstream it works whenever the screen is connected; it is reached from
+  Park.
+- **Settings** opens the legacy Settings screen full-screen with a Back button top-left.
+- **Saving a preset:** press and HOLD (about 0.4 s) a height key (High, Medium or Low) while in Park.
+  The current sensor heights are saved to that preset (`SAVECURRENTPRESSURESTOPROFILE`) and the screen
+  shows "Saved High / Medium / Low". The release that follows a hold does not also load the preset;
+  holding while not in Park or while disconnected does nothing. This replaces the old Save button.
+
+With `ENABLE_DRIVE_UI 1` the old Home/Presets tabs are not built; the manual screen reuses the old
+Home pills, and driving heights come from the three keys.
 
 ### Levels and heights
 
@@ -116,6 +130,14 @@ On-device test plan (each step should FAIL on the old firmware, so the result is
 8. Open Settings from Park, change something, press Back: pass = returns to the drive screen.
 9. Rotate the device if auto-rotate is on: pass = screen rebuilds in the other orientation.
 10. Tap a height key while a stance is on: pass = loads that preset and ends the stance.
+11. Park: tap Manual. Pass = the six pills appear (front/rear driver and passenger, plus both axles);
+    holding a pill's up or down half moves only that corner / axle and stops on release. Back
+    returns to the drive screen. Fail = pills do nothing while connected (valve path), or a pill
+    sticks open on release.
+12. Park: press and hold High for ~1 s. Pass = "Saved High" appears, nothing loads; release does not
+    load High either. Afterwards, moving away and tapping High returns to the heights that were
+    shown when held. Repeat on Medium and Low. Fail = saved while moving/disconnected, or the hold
+    also loads the preset on release.
 
 ## Known gaps / decisions to confirm
 

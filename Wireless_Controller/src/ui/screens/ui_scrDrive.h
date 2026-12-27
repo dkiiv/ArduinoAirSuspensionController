@@ -23,6 +23,7 @@ public:
 
     // Touch hooks (called from the LVGL event callbacks).
     void keyClicked(int profileIndex);
+    void keyLongPressed(int profileIndex);
     void actionDown(uint32_t nowMs);
     void actionUp(uint32_t nowMs, bool inside);
 
@@ -40,6 +41,8 @@ private:
     lv_obj_t *line = nullptr, *riser = nullptr, *tickF = nullptr, *tickR = nullptr;
     lv_obj_t *needleF = nullptr, *needleR = nullptr;
     lv_obj_t *act = nullptr, *actLbl = nullptr, *fill = nullptr, *msg = nullptr, *setBtn = nullptr;
+    lv_obj_t *manualBtn = nullptr, *manualLbl = nullptr;
+    uint32_t suppressClickUntil = 0; // a long press (save) is followed by a release; never treat it as a tap
 
     drive::DriveMode dm_;
     uint8_t chosen_ = RIDE_HEIGHT_PRESET_NUMBER; // 0-based preset, follows the car's active profile
@@ -54,6 +57,7 @@ private:
     int scaleX_, scaleY_, lineH_, pts_[4]; // pts_: y inside the scale area for levels -1, 0, 1, 2
     int actX_, actY_, actW_, actH_, actHPark_;
     int setX_, setY_, setW_, setH_;
+    int manX_, manY_, manW_, manH_;
 
     // view state for render()
     drive::Mode mode_ = drive::Mode::Offline;
