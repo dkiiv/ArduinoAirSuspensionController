@@ -126,10 +126,13 @@
       toast.classList.remove('show'); lastToast = '';
     }
     var stance = ['none', 'Air out', 'Cheetah', 'Axle lift'][st.stance] || '?';
+    var presetName = ['air out', 'Low', 'Medium', 'High', 'spare'][st.preset] || '?';
+    var keyName = st.key >= 1 && st.key <= 3 ? ['', 'Low', 'Medium', 'High'][st.key] : 'none';
     readout.textContent =
       'gear ' + gearNames[st.gear] + '   speed ' + Number(st.mph).toFixed(1) + ' mph\n' +
       'mode ' + st.mode + '   screen ' + st.screen + '\n' +
-      'stance ' + stance + '   preset ' + st.preset + '\n' +
+      'stance ' + stance + '   preset ' + st.preset + ' (' + presetName + ')\n' +
+      'ui key ' + keyName + '   airup ' + st.lastAirup + '   save ' + st.lastSave + '\n' +
       'front ' + st.front.toFixed(1) + '%   rear ' + st.rear.toFixed(1) + '%\n' +
       'wheels [' + st.w.map(function (v) { return v.toFixed(1); }).join(', ') + ']\n' +
       'link ' + (st.linked ? 'up' : 'down') + '   can ' + (st.can ? 'ok' : 'lost') + '   settings taps ' + st.settings;
@@ -206,6 +209,7 @@
     touch: function (x, y, pressed) { if (mod) mod._sim_touch(pressed === undefined ? 1 : (pressed ? 1 : 0), x, y); },
     state: function () { return mod ? JSON.parse(mod.UTF8ToString(mod._sim_state_json())) : null; },
     module: function () { return mod; },
+    setPreset: function (idx) { if (mod) { mod._sim_set_preset(idx); syncFromSim(); } },
     // Deterministic time pump (tests / capture): runs `ms` of simulated time now, ignoring rAF,
     // which browsers pause in hidden tabs. Fires the same touch releases the real loop would.
     advance: function (ms) {

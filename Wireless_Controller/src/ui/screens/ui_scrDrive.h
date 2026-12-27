@@ -26,6 +26,7 @@ public:
     void keyLongPressed(int profileIndex);
     void actionDown(uint32_t nowMs);
     void actionUp(uint32_t nowMs, bool inside);
+    uint8_t chosenPreset() const { return chosen_; } // 0-based highlighted profile (0/4 = no key)
 
 private:
     enum { KEY_HIGH = 0, KEY_MED = 1, KEY_LOW = 2 };

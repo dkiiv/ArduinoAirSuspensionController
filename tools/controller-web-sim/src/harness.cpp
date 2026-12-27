@@ -15,6 +15,7 @@
 #include "ui/screens/ui_scrDrive.h"
 #include "ui/screens/ui_scrManual.h"
 #include "drive/drive_mode.h"
+#include "drive/preset_map.h"
 #include "utils/util.h"
 #include "stance_logic.h" // real manifold rules: stanceCanEngage / stanceMustEnd / stanceLevelToHeight
 
@@ -39,7 +40,7 @@ int currentPressures[5] = {50, 50, 50, 50, 0};
 int profilePressures[5][4] = {};
 uint32_t statusBittset = 0;
 uint8_t AIPercentage = 0;
-int currentPreset = 3; // 1-based, follows the active preset (index 2 + 1)
+int currentPreset = 1; // 1-based, follows the active preset (index + 1)
 ConfigValuesPacket util_configValues;
 
 SCREEN currentScreen = SCREEN_HOME;
@@ -52,7 +53,7 @@ bool linked = true; // BLE link to the manifold
 bool can = true;    // CAN bridge data fresh
 uint8_t gear = CAN_GEAR_P; // 1=P 2=R 3=N 4=D
 float mph = 0.0f;
-int activePreset = 2; // 0 air out, 1 low, 2 medium, 3 high, 4 spare
+int activePreset = drive::kPresetMed; // 0 air out, 1 Low, 2 Medium, 3 High, 4 spare
 uint8_t stance = STANCE_NONE;
 float w[4] = {50, 50, 50, 50}; // heights %: FP, RP, FD, RD
 float preset[MAX_PROFILE_COUNT][4];
@@ -64,6 +65,8 @@ static VehicleStatus g_vs;
 static drive::DriveMode g_shadow; // read-only mirror used for the state readout only
 static uint32_t g_packets = 0;
 static uint32_t g_settingsClicks = 0;
+static int g_lastAirup = -1, g_lastSave = -1; // last profile index the UI asked the manifold for
+static uint32_t g_airups = 0, g_saves = 0;
 
 static void carInit()
 {
@@ -71,7 +74,7 @@ static void carInit()
     car::can = true;
     car::gear = CAN_GEAR_P;
     car::mph = 0.0f;
-    car::activePreset = 2;
+    car::activePreset = drive::kPresetMed;
     car::stance = STANCE_NONE;
     for (int i = 0; i < 4; i++)
         car::w[i] = 50.0f;
@@ -79,13 +82,16 @@ static void carInit()
         for (int i = 0; i < 4; i++)
             car::preset[p][i] = 50.0f;
     for (int i = 0; i < 4; i++)
-        car::preset[0][i] = 0.0f; // profile 0 = air out
+        car::preset[0][i] = 0.0f; // profile 0 = air out (manifold internal only)
     for (int i = 0; i < 4; i++)
     {
-        car::preset[1][i] = 35.0f; // low
-        car::preset[2][i] = 50.0f; // medium
-        car::preset[3][i] = 66.0f; // high
+        car::preset[drive::kPresetLow][i] = 35.0f;  // Low
+        car::preset[drive::kPresetMed][i] = 50.0f;  // Medium
+        car::preset[drive::kPresetHigh][i] = 66.0f; // High
     }
+    // profile 4 (spare) stays at the default 50 and is never selected by the drive UI
+    g_airups = g_saves = 0;
+    g_lastAirup = g_lastSave = -1;
     memset(car::trim, 0, sizeof(car::trim));
     car::valves = 0;
 }
@@ -96,7 +102,8 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
 static float carTarget(int i)
 {
     const bool front = (i == WHEEL_FRONT_PASSENGER || i == WHEEL_FRONT_DRIVER);
-    const float low = car::preset[1][i], med = car::preset[2][i], high = car::preset[3][i];
+    const float low = car::preset[drive::kPresetLow][i], med = car::preset[drive::kPresetMed][i],
+                high = car::preset[drive::kPresetHigh][i];
     float t = car::preset[car::activePreset][i];
     if (car::stance == STANCE_AIR_OUT)
         t = 0.0f;
@@ -119,6 +126,7 @@ static void carPublish()
     for (int i = 0; i < 4; i++)
         currentPressures[i] = (int)lroundf(car::w[i]);
     currentPressures[4] = 0;
+    currentPreset = (int)car::activePreset + 1; // 1-based mirror of the active preset
 
     bool adjusting = false;
     for (int i = 0; i < 4; i++)
@@ -235,6 +243,8 @@ void sendRestPacket(BTOasPacket *packet)
     case AIRUPQUICK:
     {
         const int idx = (int)packet->args32()[0].i;
+        g_lastAirup = idx;
+        g_airups++;
         if (idx < 0 || idx >= MAX_PROFILE_COUNT)
             break;
         car::activePreset = idx;
@@ -246,12 +256,16 @@ void sendRestPacket(BTOasPacket *packet)
     case SAVECURRENTPRESSURESTOPROFILE:
     {
         const int idx = (int)packet->args32()[0].i;
+        g_lastSave = idx;
+        g_saves++;
         if (!car::linked || car::stance != STANCE_NONE)
             break; // refused while disconnected or a stance is setting the heights
         if (car::gear != STANCE_GEAR_P || car::mph >= STANCE_STOP_MPH)
             break; // Park only
-        if (idx < 1 || idx >= MAX_PROFILE_COUNT)
-            break; // profile 0 is the air-out slot
+        // Same bounds as the manifold's ble.cpp handler: any profile index 0..4 is accepted for
+        // upstream clients. The drive screen's keys only ever send 1 (Low), 2 (Medium), 3 (High).
+        if (idx < 0 || idx >= MAX_PROFILE_COUNT)
+            break;
         for (int i = 0; i < 4; i++)
             car::preset[idx][i] = clampf(lroundf(car::w[i]), 1.0f, 100.0f);
         break;
@@ -489,6 +503,14 @@ SIM_EXPORT void sim_touch(int pressed, int x, int y)
 SIM_EXPORT void sim_set_linked(int linked) { car::linked = linked != 0; }
 SIM_EXPORT void sim_set_can(int can) { car::can = can != 0; }
 
+// Emulate another client changing the manifold's active preset (0 air out .. 4 spare).
+SIM_EXPORT void sim_set_preset(int preset)
+{
+    if (preset < 0 || preset >= MAX_PROFILE_COUNT)
+        return;
+    car::activePreset = preset;
+}
+
 SIM_EXPORT void sim_set_gear(int gear)
 {
     if (gear < 1 || gear > 4)
@@ -521,25 +543,40 @@ SIM_EXPORT int sim_toast_ms()
 // Debug/verification readout for the JS shell (not used by the UI).
 SIM_EXPORT const char *sim_state_json()
 {
-    static char buf[768];
+    static char buf[1024];
     static const char *kMode[] = {"Offline", "NoData", "Park", "Stopped", "Moving", "Highway", "Other"};
+    static const char *kPresetName[] = {"air out", "Low", "Medium", "High", "spare"};
     const int mode = (int)g_shadow.mode();
     const char *modeName = (mode >= 0 && mode < 7) ? kMode[mode] : "?";
-    const bool ready = profilePressures[1][0] > 0 && profilePressures[1][1] > 0 && profilePressures[2][0] > 0 &&
-                       profilePressures[2][1] > 0 && profilePressures[3][0] > 0 && profilePressures[3][1] > 0;
+    const int preset = car::activePreset;
+    const char *presetName = (preset >= 0 && preset < (int)(sizeof(kPresetName) / sizeof(kPresetName[0])))
+                                 ? kPresetName[preset]
+                                 : "?";
+    const bool ready = profilePressures[drive::kPresetLow][0] > 0 && profilePressures[drive::kPresetLow][1] > 0 &&
+                       profilePressures[drive::kPresetMed][0] > 0 && profilePressures[drive::kPresetMed][1] > 0 &&
+                       profilePressures[drive::kPresetHigh][0] > 0 && profilePressures[drive::kPresetHigh][1] > 0;
     snprintf(buf, sizeof(buf),
-             "{\"linked\":%d,\"can\":%d,\"gear\":%d,\"mph\":%.2f,\"stance\":%d,\"preset\":%d,"
+             "{\"linked\":%d,\"can\":%d,\"gear\":%d,\"mph\":%.2f,\"stance\":%d,\"preset\":%d,\"presetName\":\"%s\","
+             "\"key\":%u,\"lastAirup\":%d,\"lastSave\":%d,\"airups\":%u,\"saves\":%u,"
              "\"w\":[%.1f,%.1f,%.1f,%.1f],\"front\":%.1f,\"rear\":%.1f,\"trim\":[%.1f,%.1f,%.1f,%.1f],"
              "\"mode\":\"%s\",\"screen\":\"%s\",\"ready\":%d,\"toast\":\"%s\",\"toastMs\":%d,"
-             "\"settings\":%u,\"packets\":%u,\"frame\":%u,\"presets\":[[%d,%d,%d,%d],[%d,%d,%d,%d],[%d,%d,%d,%d]]}",
+             "\"settings\":%u,\"packets\":%u,\"frame\":%u,\"presets\":[[%d,%d,%d,%d],[%d,%d,%d,%d],[%d,%d,%d,%d]],"
+             "\"p0\":[%d,%d,%d,%d],\"p4\":[%d,%d,%d,%d]}",
              car::linked ? 1 : 0, car::can ? 1 : 0, (int)car::gear, (double)car::mph, (int)car::stance,
-             car::activePreset, (double)car::w[0], (double)car::w[1], (double)car::w[2], (double)car::w[3],
+             preset, presetName, (unsigned)scrDrive.chosenPreset(), g_lastAirup, g_lastSave,
+             (unsigned)g_airups, (unsigned)g_saves,
+             (double)car::w[0], (double)car::w[1], (double)car::w[2], (double)car::w[3],
              (double)((car::w[0] + car::w[2]) / 2.0f), (double)((car::w[1] + car::w[3]) / 2.0f),
              (double)car::trim[0], (double)car::trim[1], (double)car::trim[2], (double)car::trim[3], modeName,
              (currentScr == &scrManual) ? "manual" : "drive", ready ? 1 : 0, sim_toast_text(), sim_toast_ms(),
              (unsigned)g_settingsClicks, (unsigned)g_packets, (unsigned)g_frameGen,
-             profilePressures[1][0], profilePressures[1][1], profilePressures[1][2], profilePressures[1][3],
-             profilePressures[2][0], profilePressures[2][1], profilePressures[2][2], profilePressures[2][3],
-             profilePressures[3][0], profilePressures[3][1], profilePressures[3][2], profilePressures[3][3]);
+             profilePressures[drive::kPresetLow][0], profilePressures[drive::kPresetLow][1],
+             profilePressures[drive::kPresetLow][2], profilePressures[drive::kPresetLow][3],
+             profilePressures[drive::kPresetMed][0], profilePressures[drive::kPresetMed][1],
+             profilePressures[drive::kPresetMed][2], profilePressures[drive::kPresetMed][3],
+             profilePressures[drive::kPresetHigh][0], profilePressures[drive::kPresetHigh][1],
+             profilePressures[drive::kPresetHigh][2], profilePressures[drive::kPresetHigh][3],
+             profilePressures[0][0], profilePressures[0][1], profilePressures[0][2], profilePressures[0][3],
+             profilePressures[4][0], profilePressures[4][1], profilePressures[4][2], profilePressures[4][3]);
     return buf;
 }

@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "../src/components/stance_logic.h"
+#include "../src/stance.h"
 
 static int g_fail = 0, g_checks = 0;
 static void check(int ok, const char *what)
@@ -57,6 +58,17 @@ int main()
     check(stanceMustEnd(STANCE_AXLE_LIFT, D, 45.01f), "axle lift ends over 45 mph");
     check(stanceMustEnd(STANCE_AXLE_LIFT, N, 10.0f), "axle lift ends in N");
     check(stanceMustEnd(STANCE_NONE, P, 0.0f), "none always ends");
+
+    // Stance presets: Low/Medium/High are profiles 1/2/3; profile 0 is the internal air-out path
+    // and profile 4 is spare, so stances never read or return to 0/4.
+    check(STANCE_PRESET_LOW == 1 && STANCE_PRESET_MED == 2 && STANCE_PRESET_HIGH == 3,
+          "stance presets: Low=1 Medium=2 High=3");
+    check(STANCE_PRESET_LOW != 0 && STANCE_PRESET_MED != 0 && STANCE_PRESET_HIGH != 0,
+          "stance presets never use profile 0 (internal air out)");
+    check(STANCE_PRESET_LOW != 4 && STANCE_PRESET_MED != 4 && STANCE_PRESET_HIGH != 4,
+          "stance presets never use profile 4 (spare)");
+    check(STANCE_PRESET_LOW < STANCE_PRESET_MED && STANCE_PRESET_MED < STANCE_PRESET_HIGH,
+          "stance presets ordered Low < Medium < High");
 
     // Levels -> height %. Mock presets: low 35, medium 50, high 66.
     check(fabsf(stanceLevelToHeight(-1.0f, 35, 50, 66) - 0.0f) < 0.01f, "-1 -> 0 %");

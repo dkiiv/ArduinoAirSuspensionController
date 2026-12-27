@@ -5,6 +5,7 @@
 #include "ui_scrDrive.h"
 #include "ui/ui.h"
 #include "bt/ble.h"
+#include "drive/preset_map.h"
 #include "utils/touch_lib.h"
 #include "waveshare/board_driver_util.h"
 
@@ -22,9 +23,13 @@ ScrDrive scrDrive;
 
 bool isConnectedToManifold(); // bt/ble.cpp
 
-// Preset indices the keys load (0-based profiles). Profile 0 is air out; 1, 2, 3 are Low, Medium, High.
-static const int kPresetLow = 1, kPresetMed = 2, kPresetHigh = 3;
-static const int kKeyPreset[3] = {kPresetHigh, kPresetMed, kPresetLow};
+// Preset indices the keys load (0-based profiles). Profile 0 is the manifold's internal air-out
+// path and profile 4 is spare; this UI only ever selects and saves 1 (Low), 2 (Medium), 3 (High).
+using drive::kKeyPreset;
+using drive::kPresetHigh;
+using drive::kPresetLow;
+using drive::kPresetMed;
+using drive::presetIsKey;
 
 // OEM+ dark theme (same palette as the mock / the PDF deck): near-black canvas, dark cards with a
 // hairline border, one blue accent for targets and the off-state outline, white for the selection and
@@ -152,6 +157,8 @@ static void settingsEventCb(lv_event_t *e)
 void ScrDrive::keyLongPressed(int profileIndex)
 {
     suppressClickUntil = millis() + 400u; // the release after a hold must not also load the preset
+    if (!presetIsKey(profileIndex))
+        return; // profiles 0 (air out) and 4 (spare) are not UI save slots
     // Park only, and never while a stance (Air out included) is setting the heights. slot_.stance is
     // the stance the Park button offers (Air out), so only an engaged stance blocks the save.
     if (mode_ != drive::Mode::Park || !linked_ || slot_.engaged)
@@ -160,7 +167,7 @@ void ScrDrive::keyLongPressed(int profileIndex)
     sendRestPacket(&save);
     PresetPacket refresh(profileIndex, 0, 0, 0, 0); // read the saved values back for the scale
     sendRestPacket(&refresh);
-    const char *name = profileIndex == kPresetLow ? "Low" : (profileIndex == kPresetMed ? "Medium" : (profileIndex == kPresetHigh ? "High" : "preset"));
+    const char *name = profileIndex == kPresetLow ? "Low" : (profileIndex == kPresetMed ? "Medium" : "High");
     static char buf[32];
     snprintf(buf, sizeof(buf), "Saved %s", name);
     showDialog(buf, lv_color_hex(C_ACCENT));
@@ -168,6 +175,8 @@ void ScrDrive::keyLongPressed(int profileIndex)
 
 void ScrDrive::keyClicked(int profileIndex)
 {
+    if (!presetIsKey(profileIndex))
+        return; // profiles 0 (air out) and 4 (spare) are not UI targets
     if ((int32_t)(millis() - suppressClickUntil) < 0)
         return; // this release belongs to a long-press save
     AirupQuickPacket pkt(profileIndex);
@@ -357,7 +366,7 @@ void ScrDrive::loop()
     }
 
     if (have && vs.presetIndex < MAX_PROFILE_COUNT && (int32_t)(now - presetHoldUntil_) >= 0)
-        chosen_ = vs.presetIndex;
+        chosen_ = vs.presetIndex; // 0 (air out) and 4 (spare) select no key; targets use its profile
 
     mode_ = dm_.mode();
     slot_ = dm_.slot();

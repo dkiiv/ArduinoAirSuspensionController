@@ -8,7 +8,8 @@
 
 #include "components/stance_logic.h"
 
-// Which profiles (0-based) the screen's Low, Medium and High keys use. Profile 0 is air out.
+// Which profiles (0-based) the screen's Low, Medium and High keys use. Profile 0 is the manifold's
+// internal air-out path and profile 4 is spare, so stances never read or return to 0/4.
 static constexpr int STANCE_PRESET_LOW = 1;
 static constexpr int STANCE_PRESET_MED = 2;
 static constexpr int STANCE_PRESET_HIGH = 3;

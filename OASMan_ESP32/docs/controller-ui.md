@@ -52,7 +52,11 @@ Home pills, and driving heights come from the three keys.
 ### Levels and heights
 
 Levels are names, not PSI: `-1` air out, `0` Low, `1` Medium, `2` High. Heights interpolate linearly
-between the saved presets (`1` = profile 1, `2` = profile 2, `3` = profile 3; profile 0 is air out):
+between the saved presets. The height keys map to manifold profiles **Low = profile 1, Medium =
+profile 2, High = profile 3** (0-based; `kPresetLow/Med/High` in `ui_scrDrive.cpp` /
+`drive/preset_map.h` and `STANCE_PRESET_*` in `stance.h`). Profile 0 is the manifold's internal
+air-out path and profile 4 is spare: this UI never selects, saves or returns to them. If the status
+`presetIndex` is 0 or 4 (set by another client), no height key is highlighted. Stances use:
 
 - Cheetah: front `0.25` (a quarter from Low to Medium), rear `1.5` (halfway Medium to High).
 - Axle lift: front `1.5`, or the chosen preset when that is already higher (High stays put: lift
@@ -182,9 +186,11 @@ On-device test plan (each step should FAIL on the old firmware, so the result is
 
 ## Known gaps / decisions to confirm
 
-- Preset mapping is profiles 1, 2, 3 = Low, Medium, High (profile 0 stays air out). The base profile
-  default is 2 (Medium). Easy to change in `stance.h` (`STANCE_PRESET_*`) and `ui_scrDrive.cpp`
-  (`kPresetLow/Med/High`).
+- Preset mapping is fixed for this UI: **Low = profile 1, Medium = profile 2, High = profile 3**
+  (0-based). Profile 0 stays the manifold's internal air-out path and profile 4 stays spare, so the
+  drive keys and hold-to-save only ever send profiles 1/2/3. The base profile default is 2
+  (Medium). The manifold's save/load handlers keep their existing 0..4 bounds so upstream clients
+  still work; the new UI's key handlers additionally reject any profile outside 1..3.
 - Cheetah "returns to the previously set preset": the active profile is never changed by a stance,
   so returning to the active profile is the previous preset. Tapping another key during a stance
   loads that preset and ends the stance (by design).

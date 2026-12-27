@@ -108,7 +108,7 @@ printf 'cxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s\nc %s\ncxx %s\n' \
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
 
 # --- link ------------------------------------------------------------------
-EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json"
+EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json"
 echo "linking dist/sim.js"
 em++ -O2 "$OBJ"/*.o -o "$DIST/sim.js" \
   -sMODULARIZE=1 -sEXPORT_NAME=createSim -sSINGLE_FILE=1 -sENVIRONMENT=web \

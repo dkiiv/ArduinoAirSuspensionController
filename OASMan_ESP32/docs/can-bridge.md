@@ -153,7 +153,7 @@ not yet. Multi-byte values are little-endian.
 | 16 | block version = 1 (0 = manifold firmware without the block) |
 | 17 | flags: 1 fresh, 2 awake, 4 speed valid, 8 gear valid, 16 CAN caution |
 | 18 | gear: 1=P 2=R 3=N 4=D, 0 unknown |
-| 19 | active preset index, 0-based |
+| 19 | active preset index, 0-based (0 air-out internal, 1 Low, 2 Medium, 3 High; 4 spare) |
 | 20-21 | speed, u16, 0.01 m/s |
 | 22-23 | age of the CAN data when sent, u16, ms |
 | 24 | stance: 0 none, 1 air out, 2 cheetah, 3 axle lift (reserved, always 0 for now) |

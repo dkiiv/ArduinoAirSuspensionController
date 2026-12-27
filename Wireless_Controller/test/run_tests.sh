@@ -8,3 +8,9 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     ../src/drive/drive_mode.cpp test_drive_mode.cpp \
     -lm -o "$OUT"
 "$OUT"
+
+OUT2="${TMPDIR:-/tmp}/oasman_preset_map_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    test_preset_map.cpp \
+    -lm -o "$OUT2"
+"$OUT2"
