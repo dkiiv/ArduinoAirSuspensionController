@@ -381,12 +381,17 @@ void ScrDrive::loop()
         const float rearVal = (currentPressures[RP] + currentPressures[RD]) / 2.0f;
         fLv_ = levelOf(frontVal, lowF, medF, highF);
         rLv_ = levelOf(rearVal, lowR, medR, highR);
-        // Target: the chosen preset first, then the stance overrides (the same levels the manifold uses).
+        // Target: the chosen preset while the car is on it. A stance sets the targets only once it is
+        // ENGAGED (slot_.engaged): when it is merely offered (Air out in Park, Cheetah at 0 mph,
+        // Axle lift while rolling) the car is still at the chosen preset, so the blue ticks stay there.
         tF_ = levelOf((profilePressures[chosen_ % MAX_PROFILE_COUNT][FP] + profilePressures[chosen_ % MAX_PROFILE_COUNT][FD]) / 2.0f, lowF, medF, highF);
         tR_ = levelOf((profilePressures[chosen_ % MAX_PROFILE_COUNT][RP] + profilePressures[chosen_ % MAX_PROFILE_COUNT][RD]) / 2.0f, lowR, medR, highR);
-        if (slot_.stance == drive::Stance::AirOut) { tF_ = -1.0f; tR_ = -1.0f; }
-        else if (slot_.stance == drive::Stance::Cheetah) { tF_ = 0.25f; tR_ = 1.5f; }
-        else if (slot_.stance == drive::Stance::AxleLift && tF_ < 1.5f) tF_ = 1.5f;
+        if (slot_.engaged)
+        {
+            if (slot_.stance == drive::Stance::AirOut) { tF_ = -1.0f; tR_ = -1.0f; }
+            else if (slot_.stance == drive::Stance::Cheetah) { tF_ = 0.25f; tR_ = 1.5f; }
+            else if (slot_.stance == drive::Stance::AxleLift && tF_ < 1.5f) tF_ = 1.5f;
+        }
     }
 
     // Repaint only when something visible changed.

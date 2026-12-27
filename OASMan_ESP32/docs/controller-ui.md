@@ -1,7 +1,8 @@
 # Controller drive screen (design C) and manifold stances
 
 State-based touchscreen UI for the OAS-Man controller (Waveshare 3.5 in, 480 x 320 or 320 x 480)
-plus the manifold support it needs. An interactive web mock and a slide deck live beside this file:
+plus the manifold support it needs. An interactive WebAssembly demo (the real LVGL screen code compiled with Emscripten, see
+`tools/controller-web-sim/`) and a slide deck live beside this file:
 `docs/controller-ui/index.html` (self-contained, works offline) and
 `docs/controller-ui/air-suspension-controller-ui.pdf`.
 
