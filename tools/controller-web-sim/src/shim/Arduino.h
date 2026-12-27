@@ -1,9 +1,11 @@
-// Web-sim shim for Arduino.h: only what the drive/manual screens touch.
+// Web-sim shim for Arduino.h: only what the screens and packet classes touch.
 #pragma once
 
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string>
 #include <functional>
 
@@ -13,6 +15,15 @@ using String = std::string;
 // Fake clock, advanced by sim_tick() in harness.cpp.
 unsigned long millis();
 void delay(unsigned long ms);
+
+// Arduino String helpers used by the settings/screen code.
+inline char *itoa(int value, char *buf, int base) {
+    if (base == 16)
+        snprintf(buf, 32, "%x", (unsigned)value);
+    else
+        snprintf(buf, 32, "%d", value);
+    return buf;
+}
 
 #ifndef HIGH
 #define HIGH 1
@@ -25,4 +36,25 @@ void delay(unsigned long ms);
 #endif
 #ifndef OUTPUT
 #define OUTPUT 1
+#endif
+
+// ESP-IDF log macros used by the settings screen: no-ops in the browser.
+#ifndef log_i
+#define log_i(...) ((void)0)
+#endif
+#ifndef log_e
+#define log_e(...) ((void)0)
+#endif
+#ifndef log_w
+#define log_w(...) ((void)0)
+#endif
+#ifndef log_d
+#define log_d(...) ((void)0)
+#endif
+
+#ifndef PROGMEM
+#define PROGMEM
+#endif
+#ifndef F
+#define F(x) (x)
 #endif

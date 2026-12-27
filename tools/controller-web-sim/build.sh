@@ -70,6 +70,10 @@ while IFS= read -r f; do LVGL_SRC+=("$f"); done < <(
 REAL_SRC=(
   "$WC/src/ui/screens/ui_scrDrive.cpp"
   "$WC/src/ui/screens/ui_scrManual.cpp"
+  "$WC/src/ui/screens/ui_scrSettings.cpp"
+  "$WC/src/ui/screens/ui_scrSettings_colorpicker.cpp"
+  "$WC/src/ui/components/option.cpp"
+  "$WC/src/ui/components/radioOption.cpp"
   "$WC/src/drive/drive_mode.cpp"
   "$WC/src/ui/fonts/font_mont_30.c"
   "$WC/src/ui/fonts/font_mont_20.c"
@@ -99,8 +103,11 @@ export FORCE="${FORCE:-0}"
 
 : > "$BUILD/sources.txt"
 for f in "${LVGL_SRC[@]}"; do printf 'c %s\n' "$f" >> "$BUILD/sources.txt"; done
-printf 'cxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s\nc %s\ncxx %s\n' \
-  "$WC/src/ui/screens/ui_scrDrive.cpp" "$WC/src/ui/screens/ui_scrManual.cpp" "$WC/src/drive/drive_mode.cpp" \
+printf 'cxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s\nc %s\ncxx %s\n' \
+  "$WC/src/ui/screens/ui_scrDrive.cpp" "$WC/src/ui/screens/ui_scrManual.cpp" \
+  "$WC/src/ui/screens/ui_scrSettings.cpp" "$WC/src/ui/screens/ui_scrSettings_colorpicker.cpp" \
+  "$WC/src/ui/components/option.cpp" "$WC/src/ui/components/radioOption.cpp" \
+  "$WC/src/drive/drive_mode.cpp" \
   "$WC/src/ui/fonts/font_mont_30.c" "$WC/src/ui/fonts/font_mont_20.c" "$WC/src/ui/fonts/font_mont_18.c" \
   "$WC/src/ui/fonts/font_mont_16.c" "$HERE/src/harness.cpp" >> "$BUILD/sources.txt"
 
@@ -108,7 +115,7 @@ printf 'cxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s\nc %s\ncxx %s\n' \
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
 
 # --- link ------------------------------------------------------------------
-EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json"
+EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf"
 echo "linking dist/sim.js"
 em++ -O2 "$OBJ"/*.o -o "$DIST/sim.js" \
   -sMODULARIZE=1 -sEXPORT_NAME=createSim -sSINGLE_FILE=1 -sENVIRONMENT=web \
@@ -127,5 +134,17 @@ sim = sim.replace('</script', '<\\/script')
 pathlib.Path(sys.argv[3]).write_text(shell.replace('/*__SIM_JS__*/', sim))
 EOF
 
-ls -lh "$DIST/sim.js" "$DIST/index.html" | awk '{print $5, $9}'
-echo "open: file://$DIST/index.html"
+# --- live Web Bluetooth page (same WASM, different shell) -------------------
+if [ -f "$HERE/src/live.html" ]; then
+  echo "inlining into dist/live.html"
+  "$PY" - "$HERE/src/live.html" "$DIST/sim.js" "$DIST/live.html" <<'EOF'
+import sys, pathlib
+shell = pathlib.Path(sys.argv[1]).read_text()
+sim = pathlib.Path(sys.argv[2]).read_text()
+sim = sim.replace('</script', '<\\/script')
+pathlib.Path(sys.argv[3]).write_text(shell.replace('/*__SIM_JS__*/', sim))
+EOF
+fi
+
+ls -lh "$DIST/sim.js" "$DIST/index.html" "$DIST/live.html" 2>/dev/null | awk '{print $5, $9}'
+echo "open: file://$DIST/index.html  file://$DIST/live.html"

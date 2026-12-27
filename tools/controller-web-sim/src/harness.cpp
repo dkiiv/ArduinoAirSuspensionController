@@ -1,7 +1,8 @@
-// Web-sim harness: LVGL port for Emscripten, fake car (heights/presets/stances/manual valves),
-// packet handler standing in for the manifold, and the Scr base-class implementation.
-// The UI itself is the real firmware code: ui_scrDrive.cpp, ui_scrManual.cpp, drive_mode.cpp and
-// the Montserrat fonts are compiled unchanged.
+// Web-sim harness: LVGL port for Emscripten, two transports (fake car / live Web Bluetooth),
+// packet decoding mirroring the firmware's ble.cpp notification handlers, the settings screen
+// support stubs, and the Scr base-class implementation.
+// The UI itself is the real firmware code: ui_scrDrive.cpp, ui_scrManual.cpp, ui_scrSettings.cpp,
+// option.cpp, radioOption.cpp, drive_mode.cpp and the Montserrat fonts are compiled unchanged.
 #include "lvgl.h"
 
 #include <Arduino.h>
@@ -9,14 +10,29 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
 
 #include "bt/ble.h"
 #include "ui/ui.h"
 #include "ui/screens/ui_scrDrive.h"
 #include "ui/screens/ui_scrManual.h"
+#include "ui/screens/ui_scrSettings.h"
+#include "ui/components/option.h"
+#include "ui/components/navbar.h"
+#include "ui/components/statusbar.h"
 #include "drive/drive_mode.h"
 #include "drive/preset_map.h"
 #include "utils/util.h"
+#include "utils/imu.h"
+#include "utils/auto_rotate.h"
+#include "utils/wake_on_movement.h"
+#include "custom_car_storage.h"
+#include "serial_image_upload.h"
+#include "directdownload.h"
+#include "waveshare/waveshare.h"
+#include "waveshare/board_driver_util.h"
 #include "stance_logic.h" // real manifold rules: stanceCanEngage / stanceMustEnd / stanceLevelToHeight
 
 #ifdef __EMSCRIPTEN__
@@ -41,10 +57,24 @@ int profilePressures[5][4] = {};
 uint32_t statusBittset = 0;
 uint8_t AIPercentage = 0;
 int currentPreset = 1; // 1-based, follows the active preset (index + 1)
-ConfigValuesPacket util_configValues;
+bool profileUpdated = false;
+ConfigValuesPacket util_configValues(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
+UpdateStatusRequestPacket util_statusRequestPacket;
 
 SCREEN currentScreen = SCREEN_HOME;
 Scr *currentScr = nullptr;
+Scr *screens[3] = {nullptr, nullptr, nullptr};
+
+std::vector<ble_addr_t> authblacklist;
+
+// ───────────────────────────── transport state ─────────────────────────────
+static bool g_live = false;       // false = fake manifold, true = live Web Bluetooth
+static bool g_bleConnected = false;
+static AuthResult g_authResult = AUTHRESULT_SUCCESS; // fake mode starts "linked + authed"
+static uint32_t g_valveBits = 0;
+static uint8_t g_rxBuf[128];
+static char g_fakeName[16] = "OASMan";
 
 // ───────────────────────────── fake car ─────────────────────────────
 namespace car
@@ -62,11 +92,18 @@ uint8_t valves = 0;           // SOLENOID_INDEX bitmask
 } // namespace car
 
 static VehicleStatus g_vs;
+static bool g_vsValid = false;
+static uint32_t g_vsAt = 0;
 static drive::DriveMode g_shadow; // read-only mirror used for the state readout only
 static uint32_t g_packets = 0;
 static uint32_t g_settingsClicks = 0;
 static int g_lastAirup = -1, g_lastSave = -1; // last profile index the UI asked the manifold for
 static uint32_t g_airups = 0, g_saves = 0;
+static bool g_compressorOn = false;
+static bool g_auxOn = false;
+static uint32_t g_fakePasskey = BLE_PASSKEY;
+static ConfigValuesPacket g_fakeConfig(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
+    (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
 
 static void carInit()
 {
@@ -94,6 +131,11 @@ static void carInit()
     g_lastAirup = g_lastSave = -1;
     memset(car::trim, 0, sizeof(car::trim));
     car::valves = 0;
+    g_compressorOn = false;
+    g_auxOn = false;
+    g_fakePasskey = BLE_PASSKEY;
+    g_fakeConfig = ConfigValuesPacket(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
+        (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
 }
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -132,7 +174,8 @@ static void carPublish()
     for (int i = 0; i < 4; i++)
         if (fabsl(carTarget(i) - car::w[i]) > 0.3f)
             adjusting = true;
-    statusBittset = adjusting ? (1u << ADJUSTMENT_IN_PROGRESS) : 0u;
+    statusBittset = (adjusting ? (1u << ADJUSTMENT_IN_PROGRESS) : 0u) |
+                    (g_compressorOn ? (1u << COMPRESSOR_STATUS_ON) : 0u);
 
     const bool fresh = car::can;
     g_vs = VehicleStatus();
@@ -145,6 +188,8 @@ static void carPublish()
     g_vs.speedMs = car::mph / 2.2369363f;
     g_vs.ageMs = 0;
     g_vs.stance = car::stance;
+    g_vsValid = true;
+    g_vsAt = s_now_ms;
 }
 
 static void carStep(float dtMs)
@@ -165,6 +210,8 @@ static void carStep(float dtMs)
         for (int i = 0; i < 4; i++)
             car::trim[i] = 0.0f; // manual trims belong to the parked car
         car::valves = 0;
+        if (!g_live)
+            g_valveBits = 0;
     }
 
     // Manual pills: holding an arrow moves its trim target at 24 %/s.
@@ -201,24 +248,173 @@ static void carStep(float dtMs)
     g_shadow.tick(in);
 }
 
-// ───────────────────────────── BLE / packet shims ─────────────────────────────
-bool isConnectedToManifold() { return car::linked; }
+// ───────────────────────────── BLE notification decoding (mirrors Wireless_Controller/src/bt/ble.cpp) ─────────────────────────────
+static void handleRestRx(const uint8_t *data, int len)
+{
+    if (!data || len < 4)
+        return;
+    BTOasPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    memcpy(&pkt, data, len > (int)BTOAS_PACKET_SIZE ? (int)BTOAS_PACKET_SIZE : len);
+
+    if (pkt.cmd == AUTHPACKET)
+    {
+        g_authResult = ((AuthPacket *)&pkt)->getBleAuthResult();
+    }
+    if (g_authResult != AUTHRESULT_SUCCESS)
+        return;
+
+    switch (pkt.cmd)
+    {
+    case PRESETREPORT:
+    {
+        PresetPacket *profile = (PresetPacket *)&pkt;
+        const int idx = profile->getProfile();
+        if (idx < 0 || idx >= MAX_PROFILE_COUNT)
+            break;
+        profilePressures[idx][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
+        profilePressures[idx][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
+        profilePressures[idx][WHEEL_FRONT_DRIVER] = profile->args16()[WHEEL_FRONT_DRIVER].i;
+        profilePressures[idx][WHEEL_REAR_DRIVER] = profile->args16()[WHEEL_REAR_DRIVER].i;
+        profileUpdated = true;
+        break;
+    }
+    case GETCONFIGVALUES:
+        memcpy(util_configValues.args, pkt.args, sizeof(BTOasPacket::args));
+        *util_configValues._setValues() = true;
+        break;
+    case UPDATESTATUSREQUEST:
+        memcpy(util_statusRequestPacket.args, pkt.args, sizeof(BTOasPacket::args));
+        util_statusRequestPacket._setStatus = true;
+        break;
+    default:
+        break;
+    }
+}
+
+static void handleStatusRx(const uint8_t *data, int len)
+{
+    if (!data || len < 20)
+        return;
+    BTOasPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    memcpy(&pkt, data, len > (int)BTOAS_PACKET_SIZE ? (int)BTOAS_PACKET_SIZE : len);
+    if (pkt.cmd != STATUSREPORT)
+        return;
+
+    StatusPacket *status = (StatusPacket *)&pkt;
+    currentPressures[WHEEL_FRONT_PASSENGER] = status->args16()[WHEEL_FRONT_PASSENGER].i;
+    currentPressures[WHEEL_REAR_PASSENGER] = status->args16()[WHEEL_REAR_PASSENGER].i;
+    currentPressures[WHEEL_FRONT_DRIVER] = status->args16()[WHEEL_FRONT_DRIVER].i;
+    currentPressures[WHEEL_REAR_DRIVER] = status->args16()[WHEEL_REAR_DRIVER].i;
+    currentPressures[_TANK_INDEX] = status->args16()[_TANK_INDEX].i;
+    statusBittset = status->args32()[3].i;
+    AIPercentage = status->args8()[10].i;
+
+    if (len >= BTOAS_PACKET_SIZE)
+    {
+        VehicleStatus vehicle;
+        const bool valid = decodeVehicleStatus(status->args, sizeof(status->args), vehicle);
+        g_vs = vehicle;
+        g_vsValid = valid;
+        g_vsAt = s_now_ms;
+        if (valid && vehicle.presetIndex < MAX_PROFILE_COUNT)
+            currentPreset = (int)vehicle.presetIndex + 1;
+    }
+}
+
+// ───────────────────────────── JS bridge (live Web Bluetooth transport) ─────────────────────────────
+#ifdef __EMSCRIPTEN__
+EM_JS(void, em_ble_send, (int kind, uintptr_t ptr, int len), {
+    if (typeof window !== 'undefined' && window.OAS_BLE_SEND) {
+        try {
+            window.OAS_BLE_SEND(kind, HEAPU8.slice(ptr, ptr + len));
+        } catch (e) {
+            console.error('OAS_BLE_SEND failed', e);
+        }
+    }
+});
+#else
+static void em_ble_send(int, uintptr_t, int) {}
+#endif
+
+static void emitValves()
+{
+    if (g_live)
+        em_ble_send(1, (uintptr_t)&g_valveBits, 4);
+}
+
+bool isConnectedToManifold() { return g_live ? g_bleConnected : car::linked; }
 
 bool getVehicleStatus(VehicleStatus &out)
 {
-    if (!car::linked)
+    if (!isConnectedToManifold() || !g_vsValid)
+        return false;
+    if ((uint32_t)(s_now_ms - g_vsAt) > 1000u)
         return false;
     out = g_vs;
     return true;
 }
 
-void sendRestPacket(BTOasPacket *packet)
+// ───────────────────────────── fake manifold (answers the real firmware's packets) ─────────────────────────────
+static void fakeManifoldHandle(BTOasPacket *packet)
 {
-    if (!packet)
-        return;
-    g_packets++;
     switch (packet->cmd)
     {
+    case AUTHPACKET:
+    {
+        AuthPacket *ap = (AuthPacket *)packet;
+        if (ap->getBleAuthResult() == AUTHRESULT_WAITING)
+        {
+            AuthPacket reply(ap->getBlePasskey(),
+                ap->getBlePasskey() == g_fakePasskey ? AUTHRESULT_SUCCESS : AUTHRESULT_FAIL);
+            handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
+        }
+        else if (ap->getBleAuthResult() == AUTHRESULT_UPDATEKEY)
+        {
+            if (ap->getBlePasskey() != g_fakePasskey)
+                g_fakePasskey = ap->getBlePasskey();
+        }
+        break;
+    }
+    case GETCONFIGVALUES:
+    {
+        ConfigValuesPacket *in = (ConfigValuesPacket *)packet;
+        if (*in->_setValues())
+        {
+            memcpy(g_fakeConfig.args, packet->args, sizeof(BTOasPacket::args));
+            *g_fakeConfig._setValues() = false;
+        }
+        ConfigValuesPacket reply;
+        memcpy(reply.args, g_fakeConfig.args, sizeof(BTOasPacket::args));
+        *reply._setValues() = false;
+        reply.cmd = GETCONFIGVALUES;
+        handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
+        break;
+    }
+    case PRESETREPORT:
+    {
+        const int idx = ((PresetPacket *)packet)->getProfile();
+        if (idx < 0 || idx >= MAX_PROFILE_COUNT)
+            break;
+        PresetPacket reply(idx, car::preset[idx][WHEEL_FRONT_PASSENGER], car::preset[idx][WHEEL_REAR_PASSENGER],
+                           car::preset[idx][WHEEL_FRONT_DRIVER], car::preset[idx][WHEEL_REAR_DRIVER]);
+        handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
+        break;
+    }
+    case UPDATESTATUSREQUEST:
+    {
+        UpdateStatusRequestPacket reply;
+        reply.setStatus("v" FIRMWARE_RELEASE_NAME "-sim");
+        handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
+        break;
+    }
+    case BROADCASTNAME:
+    {
+        String n = ((BroadcastNamePacket *)packet)->getBroadcastName();
+        snprintf(g_fakeName, sizeof(g_fakeName), "%s", n.c_str());
+        break;
+    }
     case STANCECMD: // args[0] stance 1/2/3, args[1] on
     {
         const uint8_t st = packet->args[0];
@@ -262,20 +458,48 @@ void sendRestPacket(BTOasPacket *packet)
             break; // refused while disconnected or a stance is setting the heights
         if (car::gear != STANCE_GEAR_P || car::mph >= STANCE_STOP_MPH)
             break; // Park only
-        // Same bounds as the manifold's ble.cpp handler: any profile index 0..4 is accepted for
-        // upstream clients. The drive screen's keys only ever send 1 (Low), 2 (Medium), 3 (High).
         if (idx < 0 || idx >= MAX_PROFILE_COUNT)
             break;
         for (int i = 0; i < 4; i++)
             car::preset[idx][i] = clampf(lroundf(car::w[i]), 1.0f, 100.0f);
         break;
     }
+    case COMPRESSORSTATUS:
+        g_compressorOn = ((CompressorStatusPacket *)packet)->getBoolean();
+        break;
+    case AUXILLARYOUTPUTCONTROL:
+        g_auxOn = ((AuxillaryOutputControlPacket *)packet)->getBoolean();
+        break;
+    case RFCOMMAND:
+    case BP32PKT:
+    case CALIBRATEHEIGHTSENSORS:
+    case DETECTPRESSURESENSORS:
+    case CALIBRATE:
+    case REBOOT:
+    case TURNOFF:
+    case RESETAIPKT:
+    case STARTWEB:
+        // Accepted no-ops in the fake manifold (the UI shows its own confirmation dialogs/toasts).
+        break;
     default:
         break;
     }
 }
 
-// ───────────────────────────── util shims ─────────────────────────────
+void sendRestPacket(BTOasPacket *packet)
+{
+    if (!packet)
+        return;
+    g_packets++;
+    if (g_live)
+    {
+        em_ble_send(0, (uintptr_t)packet, (int)BTOAS_PACKET_SIZE);
+        return;
+    }
+    fakeManifoldHandle(packet);
+}
+
+// ───────────────────────────── util shims / controller preferences ─────────────────────────────
 int getScreenWidth() { return DISPLAY_WIDTH; }
 int getScreenHeight() { return DISPLAY_HEIGHT; }
 bool isLandscape() { return DISPLAY_WIDTH > DISPLAY_HEIGHT; }
@@ -283,7 +507,110 @@ float getScaleX() { return getScreenWidth() / 240.0f; }
 float getScaleY() { return getScreenHeight() / 240.0f; }
 int getBaseWidth() { return 240; }
 int getBaseHeight() { return 320; }
-int getPresetCount() { return MAX_PROFILE_COUNT; }
+
+static int g_unitsMode = PSI;
+static uint32_t g_blePasskey = BLE_PASSKEY;
+static uint32_t g_screenDimTimeM = 3;
+static bool g_updateMode = false;
+static String g_wifiSSID, g_wifiPassword;
+static byte g_updateResult = 0;
+static byte g_brightness = 80;
+static byte g_screenRotation = 1; // landscape, matches the 480x320 sim display
+static bool g_autoRotate = false;
+static bool g_wakeOnMovement = false;
+static uint32_t g_themeLight = 0x4C8DFF, g_themeDark = 0x0A0B0D, g_themeMedium = 0x2A3038;
+static bool g_swipeNavigation = false;
+static bool g_showBattery = false;
+static byte g_presetButtonCount = MAX_PROFILE_COUNT;
+
+int getunitsMode() { return g_unitsMode; }
+void setunitsMode(int v) { g_unitsMode = v; }
+uint32_t getblePasskey() { return g_blePasskey; }
+void setblePasskey(uint32_t v) { g_blePasskey = v; }
+uint32_t getscreenDimTimeM() { return g_screenDimTimeM; }
+void setscreenDimTimeM(uint32_t v) { g_screenDimTimeM = v; }
+unsigned long getScreenDimTimeMs() { return 60UL * 1000UL * g_screenDimTimeM; }
+bool getupdateMode() { return g_updateMode; }
+void setupdateMode(bool v) { g_updateMode = v; }
+String getwifiSSID() { return g_wifiSSID; }
+void setwifiSSID(String v) { g_wifiSSID = v; }
+String getwifiPassword() { return g_wifiPassword; }
+void setwifiPassword(String v) { g_wifiPassword = v; }
+byte getupdateResult() { return g_updateResult; }
+void setupdateResult(byte v) { g_updateResult = v; }
+byte getbrightness() { return g_brightness; }
+void setbrightness(byte v) { g_brightness = v; }
+byte getscreenRotation() { return g_screenRotation; }
+void setscreenRotation(byte v) { g_screenRotation = v; }
+bool getautoRotate() { return g_autoRotate; }
+void setautoRotate(bool v) { g_autoRotate = v; }
+bool getwakeOnMovement() { return g_wakeOnMovement; }
+void setwakeOnMovement(bool v) { g_wakeOnMovement = v; }
+uint32_t getthemeColorLight() { return g_themeLight; }
+void setthemeColorLight(uint32_t v) { g_themeLight = v; }
+uint32_t getthemeColorMedium() { return g_themeMedium; }
+void setthemeColorMedium(uint32_t v) { g_themeMedium = v; }
+uint32_t getthemeColorDark() { return g_themeDark; }
+void setthemeColorDark(uint32_t v) { g_themeDark = v; }
+bool getswipeNavigation() { return g_swipeNavigation; }
+void setswipeNavigation(bool v) { g_swipeNavigation = v; }
+bool getshowBattery() { return g_showBattery; }
+void setshowBattery(bool v) { g_showBattery = v; }
+byte getpresetButtonCount() { return g_presetButtonCount; }
+void setpresetButtonCount(byte v) { g_presetButtonCount = v; }
+int getPresetCount()
+{
+    int count = (int)g_presetButtonCount;
+    if (count < 1)
+        count = 1;
+    if (count > MAX_PROFILE_COUNT)
+        count = MAX_PROFILE_COUNT;
+    return count;
+}
+float getBrightnessFloat() { return g_brightness / 100.0f; }
+
+void applyThemePreset(ThemePreset preset)
+{
+    switch (preset)
+    {
+    case PRESET_PURPLE:
+        setthemeColorLight(THEME_COLOR_PLUMP_PURPLE_LIGHT);
+        setthemeColorMedium(THEME_COLOR_PLUMP_PURPLE_MEDIUM);
+        setthemeColorDark(THEME_COLOR_PLUMP_PURPLE_DARK);
+        break;
+    case PRESET_BLUE:
+        setthemeColorLight(THEME_COLOR_OCEAN_BLUE_LIGHT);
+        setthemeColorMedium(THEME_COLOR_OCEAN_BLUE_MEDIUM);
+        setthemeColorDark(THEME_COLOR_OCEAN_BLUE_DARK);
+        break;
+    case PRESET_GREEN:
+        setthemeColorLight(THEME_COLOR_FOREST_GREEN_LIGHT);
+        setthemeColorMedium(THEME_COLOR_FOREST_GREEN_MEDIUM);
+        setthemeColorDark(THEME_COLOR_FOREST_GREEN_DARK);
+        break;
+    case PRESET_DESERT_SAND:
+        setthemeColorLight(THEME_COLOR_DESERT_SAND_LIGHT);
+        setthemeColorMedium(THEME_COLOR_DESERT_SAND_MEDIUM);
+        setthemeColorDark(THEME_COLOR_DESERT_SAND_DARK);
+        break;
+    case PRESET_CUSTOM:
+    default:
+        break;
+    }
+}
+
+int getCurrentThemePreset()
+{
+    if (g_themeLight == THEME_COLOR_PLUMP_PURPLE_LIGHT && g_themeMedium == THEME_COLOR_PLUMP_PURPLE_MEDIUM && g_themeDark == THEME_COLOR_PLUMP_PURPLE_DARK)
+        return PRESET_PURPLE;
+    if (g_themeLight == THEME_COLOR_OCEAN_BLUE_LIGHT && g_themeMedium == THEME_COLOR_OCEAN_BLUE_MEDIUM && g_themeDark == THEME_COLOR_OCEAN_BLUE_DARK)
+        return PRESET_BLUE;
+    if (g_themeLight == THEME_COLOR_FOREST_GREEN_LIGHT && g_themeMedium == THEME_COLOR_FOREST_GREEN_MEDIUM && g_themeDark == THEME_COLOR_FOREST_GREEN_DARK)
+        return PRESET_GREEN;
+    if (g_themeLight == THEME_COLOR_DESERT_SAND_LIGHT && g_themeMedium == THEME_COLOR_DESERT_SAND_MEDIUM && g_themeDark == THEME_COLOR_DESERT_SAND_DARK)
+        return PRESET_DESERT_SAND;
+    return PRESET_CUSTOM;
+}
 
 static char g_toast[64] = "";
 static uint32_t g_toastUntil = 0;
@@ -298,20 +625,300 @@ void showDialog(const char *text, lv_color_t, unsigned long)
 {
     setToast(text, 2500);
 }
+void dialogLoop() {}
 
+void requestPreset()
+{
+    PresetPacket pkt(currentPreset - 1, 0, 0, 0, 0);
+    sendRestPacket(&pkt);
+}
+void sendConfigValuesPacket(bool saveToManifold)
+{
+    *util_configValues._setValues() = saveToManifold;
+    sendRestPacket(&util_configValues);
+}
+void setManifoldConfigValuesFlag(ConfigFlagsBit configFlagBit, bool value)
+{
+    uint32_t flags = *util_configValues._configFlagsBits();
+    if (value)
+        flags |= (1u << configFlagBit);
+    else
+        flags &= ~(1u << configFlagBit);
+    *util_configValues._configFlagsBits() = flags;
+    sendConfigValuesPacket(true);
+}
+void sendUpdateStatusRequestPacket()
+{
+    util_statusRequestPacket.setStatus("UNKNOWN");
+    util_statusRequestPacket._setStatus = true;
+    sendRestPacket(&util_statusRequestPacket);
+}
+void onBLEConnectionCompleted()
+{
+    sendConfigValuesPacket(false);
+    for (int i = 0; i < MAX_PROFILE_COUNT; i++)
+    {
+        PresetPacket pkt(i, 0, 0, 0, 0);
+        sendRestPacket(&pkt);
+    }
+    sendUpdateStatusRequestPacket();
+}
+
+void setupPressureLabel(lv_obj_t *parent, lv_obj_t **label, int x, int y, lv_align_t align, const char *defaultText)
+{
+    *label = lv_label_create(parent);
+    lv_obj_set_style_text_color(*label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(*label, getScaledFont(14), 0);
+    lv_obj_set_style_text_opa(*label, LV_OPA_COVER, 0);
+    lv_obj_set_width(*label, LV_SIZE_CONTENT);
+    lv_obj_set_height(*label, LV_SIZE_CONTENT);
+    lv_obj_set_x(*label, x);
+    lv_obj_set_y(*label, y);
+    lv_obj_set_align(*label, align);
+    lv_label_set_text(*label, defaultText ? defaultText : "");
+    lv_obj_move_foreground(*label);
+}
+
+// ───────────────────────────── runNextFrame ─────────────────────────────
+static std::function<void()> g_nextFrameFn;
+static bool g_nextFramePending = false;
+void runNextFrame(std::function<void()> function)
+{
+    g_nextFrameFn = function;
+    g_nextFramePending = true;
+}
+void handleFunctionRunOnNextFrame()
+{
+    if (g_nextFramePending)
+    {
+        g_nextFramePending = false;
+        auto fn = g_nextFrameFn;
+        g_nextFrameFn = nullptr;
+        if (fn)
+            fn();
+    }
+}
+
+// ───────────────────────────── keyboard / textarea / slider event handlers (from util.cpp) ─────────────────────────────
+static lv_obj_t *kb = nullptr;
+static lv_obj_t *kbScrollObj = nullptr;
+static int32_t kbScrollOrigH = 0;
+static char g_itoaBuf[20];
+
+static lv_obj_t *findVScrollAncestor(lv_obj_t *o)
+{
+    lv_obj_t *p = lv_obj_get_parent(o);
+    while (p != NULL && p != lv_screen_active())
+    {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE) &&
+            (lv_obj_get_scroll_top(p) + lv_obj_get_scroll_bottom(p)) > 0)
+            return p;
+        p = lv_obj_get_parent(p);
+    }
+    return NULL;
+}
+static void closeKeyboard()
+{
+    if (kbScrollObj != nullptr)
+    {
+        lv_obj_set_height(kbScrollObj, kbScrollOrigH);
+        kbScrollObj = nullptr;
+    }
+    if (kb != nullptr)
+    {
+        lv_keyboard_set_textarea(kb, NULL);
+        lv_obj_del(kb);
+        kb = nullptr;
+    }
+}
+static void defocus(Option *option)
+{
+    lv_obj_send_event(option->root, LV_EVENT_FOCUSED, NULL);
+    lv_obj_send_event(option->rightHandObj, LV_EVENT_DEFOCUSED, NULL);
+    lv_obj_remove_state(option->rightHandObj, LV_STATE_FOCUSED);
+    lv_group_focus_obj(option->root);
+    lv_indev_reset(NULL, option->rightHandObj);
+}
+static void kb_event_cb(lv_event_t *e)
+{
+    lv_event_code_t event_code = lv_event_get_code(e);
+    Option *option = (Option *)lv_event_get_user_data(e);
+    if (event_code == LV_EVENT_CANCEL)
+    {
+        if (option != nullptr)
+            defocus(option);
+        closeKeyboard();
+    }
+    if (event_code == LV_EVENT_READY)
+    {
+        if (option != nullptr)
+        {
+            defocus(option);
+            if (option->type == OptionType::KEYBOARD_INPUT_NUMBER)
+                option->event_cb((void *)(uintptr_t)atoi(lv_textarea_get_text(option->rightHandObj)));
+            else
+                option->event_cb((void *)lv_textarea_get_text(option->rightHandObj));
+        }
+        closeKeyboard();
+    }
+}
+static void initKB(Option *option)
+{
+    closeKeyboard();
+    kb = lv_keyboard_create(lv_screen_active());
+    if (option->type == OptionType::KEYBOARD_INPUT_NUMBER)
+        lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_NUMBER);
+    else
+        lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_obj_add_event_cb(kb, kb_event_cb, LV_EVENT_ALL, option);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(THEME_COLOR_MEDIUM), LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_FOCUSED);
+
+    lv_obj_update_layout(kb);
+    lv_obj_t *sc = findVScrollAncestor(option->rightHandObj);
+    if (sc != NULL)
+    {
+        lv_area_t kbArea, scArea;
+        lv_obj_get_coords(kb, &kbArea);
+        lv_obj_get_coords(sc, &scArea);
+        int32_t visibleH = kbArea.y1 - scArea.y1;
+        if (visibleH > option->optionRowHeight && visibleH < lv_obj_get_height(sc))
+        {
+            kbScrollObj = sc;
+            kbScrollOrigH = lv_obj_get_height(sc);
+            lv_obj_set_height(sc, visibleH);
+            lv_obj_scroll_to_view_recursive(option->rightHandObj, LV_ANIM_ON);
+        }
+    }
+}
+void ta_event_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *ta = (lv_obj_t *)lv_event_get_target(e);
+    Option *option = (Option *)lv_event_get_user_data(e);
+    if (code == LV_EVENT_CLICKED)
+    {
+        lv_obj_set_style_opa(ta, LV_OPA_COVER, LV_PART_CURSOR | (lv_style_selector_t)LV_STATE_FOCUSED);
+        initKB(option);
+        lv_keyboard_set_textarea(kb, ta);
+    }
+    if (code == LV_EVENT_DEFOCUSED)
+    {
+        lv_obj_set_style_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR | (lv_style_selector_t)LV_STATE_FOCUSED);
+        closeKeyboard();
+    }
+}
+bool isKeyboardHidden() { return kb == nullptr; }
+void slider_event_cb(lv_event_t *e)
+{
+    lv_event_code_t event_code = lv_event_get_code(e);
+    lv_obj_t *target = (lv_obj_t *)lv_event_get_target(e);
+    Option *option = (Option *)lv_event_get_user_data(e);
+    if (event_code == option->slider_trigger_event)
+    {
+        int32_t val = lv_slider_get_value(target);
+        lv_label_set_text(option->ui_slider_value_text, itoa(val, g_itoaBuf, 10));
+        option->event_cb((void *)(uintptr_t)val);
+    }
+    if (event_code == LV_EVENT_REFR_EXT_DRAW_SIZE)
+    {
+        lv_event_set_ext_draw_size(e, 50);
+    }
+    else if (event_code == LV_EVENT_DRAW_MAIN_END)
+    {
+        if (!lv_obj_has_state(target, LV_STATE_PRESSED))
+            return;
+        lv_area_t slider_area;
+        lv_obj_get_coords(target, &slider_area);
+        const int denom = option->slider_max - option->slider_min;
+        if (denom == 0)
+            return;
+        lv_area_set_width(&slider_area, lv_area_get_width(&slider_area) * (lv_slider_get_value(target) - option->slider_min) / denom);
+        char buf[16];
+        lv_snprintf(buf, sizeof(buf), "%d", (int)lv_slider_get_value(target));
+        lv_point_t label_size;
+        lv_text_get_size(&label_size, buf, LV_FONT_DEFAULT, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_area_t label_area;
+        label_area.x1 = 0;
+        label_area.x2 = label_size.x - 1;
+        label_area.y1 = 0;
+        label_area.y2 = label_size.y - 1;
+        lv_area_align(&slider_area, &label_area, LV_ALIGN_RIGHT_MID, label_size.x / 2, 0);
+        lv_draw_label_dsc_t label_draw_dsc;
+        lv_draw_label_dsc_init(&label_draw_dsc);
+        label_draw_dsc.color = lv_color_hex3(0x888);
+        label_draw_dsc.text = buf;
+        label_draw_dsc.text_local = true;
+        lv_layer_t *layer = lv_event_get_layer(e);
+        lv_draw_label(layer, &label_draw_dsc, &label_area);
+    }
+}
+
+// ───────────────────────────── valve control ─────────────────────────────
+unsigned int getValveControlValue() { return (unsigned int)g_valveBits; }
 void setValveBit(int bit)
 {
-    if (bit >= 0 && bit < 8)
-        car::valves |= (uint8_t)(1u << bit);
+    if (bit < 0 || bit >= 8)
+        return;
+    g_valveBits |= (1u << bit);
+    if (g_live)
+        emitValves();
+    else
+        car::valves = (uint8_t)g_valveBits;
 }
 void unsetValveBit(int bit)
 {
-    if (bit >= 0 && bit < 8)
-        car::valves &= (uint8_t)~(1u << bit);
+    if (bit < 0 || bit >= 8)
+        return;
+    g_valveBits &= ~(1u << bit);
+    if (g_live)
+        emitValves();
+    else
+        car::valves = (uint8_t)g_valveBits;
 }
-void closeValves() { car::valves = 0; }
+void closeValves()
+{
+    if (g_valveBits == 0 && (!g_live || car::valves == 0))
+        return;
+    g_valveBits = 0;
+    if (g_live)
+        emitValves();
+    else
+        car::valves = 0;
+}
 
-// ───────────────────────────── Scr base class (minimal) ─────────────────────────────
+// ───────────────────────────── emulated hardware stubs ─────────────────────────────
+WiFiClass WiFi;
+EspClass ESP;
+Navbar globalNavbar;
+Statusbar globalStatusbar;
+
+char *getBatteryVoltageString()
+{
+    static char buf[16] = "USB 5.0V";
+    return buf;
+}
+bool isBatteryCharging() { return false; }
+void set_brightness(float) {}
+void waveshare_init() {}
+void waveshare_loop() {}
+void loadCustomImagesFromSpiffs() {}
+bool customCarHasImages() { return false; }
+bool customCarSaveCar(const uint8_t *, size_t, uint16_t, uint16_t) { return false; }
+bool customCarSaveWheels(const uint8_t *, size_t, uint16_t, uint16_t) { return false; }
+void customCarClear() {}
+bool serialImageUploadRun() { return false; }
+
+const char *ble_getMAC()
+{
+    if (!isConnectedToManifold())
+        return "Not connected";
+    return g_live ? "WebBLE (browser)" : "84:F7:03:00:00:01";
+}
+
+// ───────────────────────────── Scr base class ─────────────────────────────
 Scr::Scr(bool showPressures)
 {
     this->showPressures = showPressures;
@@ -336,7 +943,6 @@ void Scr::init(lv_obj_t *parent)
     this->scr = parent;
     if (this->scr)
         lv_obj_remove_flag(this->scr, LV_OBJ_FLAG_SCROLLABLE);
-    // No gradient rect_bg and no pressure labels: the drive/manual screens paint everything.
     this->rect_bg = nullptr;
     this->alert = nullptr;
     this->mb_dialog = nullptr;
@@ -346,20 +952,98 @@ void Scr::init(lv_obj_t *parent)
     this->prevUnitsMode = -1;
 }
 
-void Scr::loop() {}
+static void dialogClickedCb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED)
+        return;
+    DialogData *dd = (DialogData *)lv_event_get_user_data(e);
+    if (currentScr)
+        currentScr->deleteMessageBoxNextFrame = true;
+    if (dd && dd->callback)
+        dd->callback();
+}
+
+void Scr::showMsgBox(const char *title, const char *text, const char *yesText, const char *noText,
+                     std::function<void()> onYes, std::function<void()> onNo, bool forceButtonPress)
+{
+    if (this->mb_dialog)
+    {
+        lv_msgbox_close(this->mb_dialog);
+        this->mb_dialog = nullptr;
+    }
+    this->mb_dialog = lv_msgbox_create(NULL);
+    this->mb_force_button_press = forceButtonPress;
+    this->dialogDataYes.callback = onYes;
+    this->dialogDataYes.type = 0;
+    this->dialogDataNo.callback = onNo;
+    this->dialogDataNo.type = 0;
+
+    if (title != NULL)
+        lv_msgbox_add_title(this->mb_dialog, title);
+    if (text != NULL)
+        lv_msgbox_add_text(this->mb_dialog, text);
+    if (yesText != NULL)
+    {
+        lv_obj_t *yesbtn = lv_msgbox_add_footer_button(this->mb_dialog, yesText);
+        lv_obj_set_flex_grow(yesbtn, 1);
+        lv_obj_add_event_cb(yesbtn, dialogClickedCb, LV_EVENT_CLICKED, (void *)&this->dialogDataYes);
+        lv_obj_set_style_bg_color(yesbtn, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);
+    }
+    if (noText != NULL)
+    {
+        lv_obj_t *nobtn = lv_msgbox_add_footer_button(this->mb_dialog, noText);
+        lv_obj_set_flex_grow(nobtn, 1);
+        lv_obj_add_event_cb(nobtn, dialogClickedCb, LV_EVENT_CLICKED, (void *)&this->dialogDataNo);
+        lv_obj_set_style_bg_color(nobtn, lv_color_hex(THEME_COLOR_MEDIUM), LV_PART_MAIN);
+    }
+    lv_obj_set_width(this->mb_dialog, getScreenWidth() - 20);
+    lv_obj_set_style_bg_color(this->mb_dialog, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN);
+    if (lv_msgbox_get_header(this->mb_dialog) != NULL)
+        lv_obj_set_style_bg_color(lv_msgbox_get_header(this->mb_dialog), lv_color_hex(THEME_COLOR_MEDIUM), LV_PART_MAIN);
+    lv_obj_set_style_border_color(this->mb_dialog, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);
+    lv_obj_t *backdrop = lv_obj_get_parent(this->mb_dialog);
+    if (backdrop != NULL)
+    {
+        lv_obj_set_style_bg_color(backdrop, lv_color_black(), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(backdrop, LV_OPA_40, LV_PART_MAIN);
+    }
+}
+
+bool Scr::isMsgBoxDisplayed() { return this->mb_dialog != NULL; }
+
+void Scr::loop()
+{
+    if (this->deleteMessageBoxNextFrame)
+    {
+        if (this->mb_dialog != NULL)
+        {
+            lv_msgbox_close(this->mb_dialog);
+            this->mb_dialog = NULL;
+        }
+        this->deleteMessageBoxNextFrame = false;
+    }
+    handleFunctionRunOnNextFrame();
+    this->updatePressureValues();
+}
+
 void Scr::cleanup()
 {
+    closeKeyboard();
+    if (this->mb_dialog)
+    {
+        lv_msgbox_close(this->mb_dialog);
+        this->mb_dialog = nullptr;
+    }
     this->scr = nullptr;
     this->rect_bg = nullptr;
     this->alert = nullptr;
-    this->mb_dialog = nullptr;
 }
 void Scr::updatePressureValues() {}
-void Scr::showMsgBox(const char *, const char *, const char *, const char *, std::function<void()> onYes, std::function<void()> onNo, bool) {}
-bool Scr::isMsgBoxDisplayed() { return false; }
+void resetTouchInputFrame() {}
 
 // ───────────────────────────── screens / navigation (mirrors ui.cpp) ─────────────────────────────
 static lv_obj_t *driveScreen = nullptr;
+static lv_obj_t *settingsScreen = nullptr;
 static lv_obj_t *manualScreen = nullptr;
 
 static void prepScreen(lv_obj_t *s)
@@ -369,6 +1053,49 @@ static void prepScreen(lv_obj_t *s)
     lv_obj_set_style_pad_all(s, 0, 0);
     lv_obj_set_style_bg_color(s, lv_color_hex(0x0A0B0D), 0);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+}
+
+static void uiEnsureScreens()
+{
+    driveScreen = lv_obj_create(NULL);
+    prepScreen(driveScreen);
+    scrDrive.init(driveScreen);
+
+    settingsScreen = lv_obj_create(NULL);
+    prepScreen(settingsScreen);
+    scrSettings.init(settingsScreen);
+    // Back to the drive screen (same pill as ui.cpp).
+    lv_obj_t *back = lv_obj_create(settingsScreen);
+    lv_obj_remove_style_all(back);
+    lv_obj_set_size(back, 56, 44);
+    lv_obj_set_pos(back, 6, 6);
+    lv_obj_set_style_bg_color(back, lv_color_hex(0x16181B), 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(back, lv_color_hex(0x24272B), 0);
+    lv_obj_set_style_border_width(back, 1, 0);
+    lv_obj_set_style_radius(back, 22, 0);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(back, [](lv_event_t *e) {
+        if (lv_event_get_code(e) == LV_EVENT_CLICKED)
+            uiOpenDrive();
+    }, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *bl = lv_label_create(back);
+    lv_obj_set_style_text_font(bl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(bl, lv_color_hex(0xF4F6F7), 0);
+    lv_label_set_text(bl, LV_SYMBOL_LEFT);
+    lv_obj_center(bl);
+    lv_obj_move_foreground(back);
+
+    manualScreen = lv_obj_create(NULL);
+    prepScreen(manualScreen);
+    scrManual.init(manualScreen);
+
+    lv_screen_load(driveScreen);
+    screens[0] = &scrDrive;
+    screens[1] = &scrDrive;
+    screens[2] = &scrSettings;
+    currentScreen = SCREEN_HOME;
+    currentScr = &scrDrive;
 }
 
 void uiOpenDrive()
@@ -389,11 +1116,35 @@ void uiOpenManual()
     currentScr = &scrManual;
 }
 
-// The Settings screen does not exist in this build: record the tap and toast "Settings".
 void uiOpenSettings()
 {
+    if (!settingsScreen)
+        return;
     g_settingsClicks++;
-    setToast("Settings", 2500);
+    lv_screen_load(settingsScreen);
+    currentScreen = SCREEN_SETTINGS;
+    currentScr = &scrSettings;
+}
+
+void ui_reinit();
+void reinitializeScreens() { ui_reinit(); }
+
+void ui_reinit()
+{
+    static bool busy = false;
+    if (busy)
+        return;
+    busy = true;
+    currentScreen = SCREEN_NONE;
+    currentScr = nullptr;
+    scrDrive.cleanup();
+    scrSettings.cleanup();
+    scrManual.cleanup();
+    if (driveScreen) { lv_obj_del(driveScreen); driveScreen = nullptr; }
+    if (settingsScreen) { lv_obj_del(settingsScreen); settingsScreen = nullptr; }
+    if (manualScreen) { lv_obj_del(manualScreen); manualScreen = nullptr; }
+    uiEnsureScreens();
+    busy = false;
 }
 
 // ───────────────────────────── LVGL port ─────────────────────────────
@@ -404,7 +1155,6 @@ static uint32_t g_frameGen = 0;
 
 static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    // Partial render mode: px_map holds a tightly packed (area width x area height) block of RGB565.
     const int32_t w = area->x2 - area->x1 + 1;
     const uint16_t *src = (const uint16_t *)px_map;
     for (int32_t y = area->y1; y <= area->y2; y++)
@@ -455,27 +1205,79 @@ SIM_EXPORT void sim_init()
                                               false, LV_FONT_DEFAULT);
     lv_display_set_theme(disp, theme);
 
-    // Height-sensor mode: the manual screen shows %, the drive scale shows levels.
     *util_configValues._configFlagsBits() = 1u << CONFIG_HEIGHT_SENSOR_MODE;
+    *util_configValues._setValues() = false;
+
+    g_live = false;
+    g_bleConnected = false;
+    g_authResult = AUTHRESULT_SUCCESS;
+    g_valveBits = 0;
 
     carInit();
     carPublish();
     lv_timer_handler();
 
-    // Mirrors uiEnsureScreens() in Wireless_Controller/src/ui/ui.cpp.
-    driveScreen = lv_obj_create(NULL);
-    prepScreen(driveScreen);
-    scrDrive.init(driveScreen);
+    uiEnsureScreens();
 
-    manualScreen = lv_obj_create(NULL);
-    prepScreen(manualScreen);
-    scrManual.init(manualScreen);
-
-    lv_screen_load(driveScreen);
-    currentScreen = SCREEN_HOME;
-    currentScr = &scrDrive;
+    // Mirrors onBLEConnectionCompleted() after the controller links to the manifold.
+    onBLEConnectionCompleted();
 
     lv_timer_handler();
+}
+
+SIM_EXPORT void sim_set_mode(int live)
+{
+    const bool wantLive = live != 0;
+    if (wantLive == g_live)
+        return;
+    g_live = wantLive;
+    g_bleConnected = false;
+    g_authResult = wantLive ? AUTHRESULT_WAITING : AUTHRESULT_SUCCESS;
+    g_valveBits = 0;
+    car::valves = 0;
+    g_vs = VehicleStatus();
+    g_vsValid = false;
+    memset(profilePressures, 0, sizeof(profilePressures));
+    memset(currentPressures, 0, sizeof(currentPressures));
+    currentPressures[4] = 0;
+    statusBittset = 0;
+    AIPercentage = 0;
+    currentPreset = -1;
+    profileUpdated = false;
+    memset(util_configValues.args, 0, sizeof(util_configValues.args));
+    *util_configValues._setValues() = false;
+    memset(util_statusRequestPacket.args, 0, sizeof(util_statusRequestPacket.args));
+    util_statusRequestPacket._setStatus = false;
+}
+
+SIM_EXPORT void sim_set_ble_connected(int connected)
+{
+    if (!g_live)
+        return;
+    g_bleConnected = connected != 0;
+    if (!g_bleConnected)
+    {
+        g_vs = VehicleStatus();
+        g_vsValid = false;
+        g_valveBits = 0;
+        g_authResult = AUTHRESULT_WAITING;
+    }
+}
+
+SIM_EXPORT uintptr_t sim_ble_rx_buf() { return (uintptr_t)g_rxBuf; }
+
+SIM_EXPORT void sim_ble_rx(int kind, uintptr_t ptr, int len)
+{
+    if (!g_live || !ptr || len <= 0)
+        return;
+    const uint8_t *data = (const uint8_t *)ptr;
+    if (len > (int)sizeof(g_rxBuf))
+        len = (int)sizeof(g_rxBuf);
+    memcpy(g_rxBuf, data, (size_t)len);
+    if (kind == 0)
+        handleRestRx(g_rxBuf, len);
+    else if (kind == 1)
+        handleStatusRx(g_rxBuf, len);
 }
 
 SIM_EXPORT void sim_tick(int dtMs)
@@ -485,8 +1287,33 @@ SIM_EXPORT void sim_tick(int dtMs)
     if (dtMs > 100)
         dtMs = 100;
     s_now_ms += (uint32_t)dtMs;
-    carStep((float)dtMs);
-    if (currentScr == &scrManual)
+    if (!g_live)
+    {
+        carStep((float)dtMs);
+    }
+    else
+    {
+        // Read-only mirror for the state readout; the real drive screen has its own DriveMode.
+        drive::Inputs in;
+        in.nowMs = s_now_ms;
+        in.linked = isConnectedToManifold();
+        VehicleStatus vs;
+        if (in.linked && getVehicleStatus(vs))
+        {
+            in.fresh = vs.fresh;
+            in.speedValid = vs.speedValid;
+            in.speedMph = vs.speedMs * 2.2369363f;
+            in.gearValid = vs.gearValid;
+            in.gear = vs.gear;
+            if (vs.stance == 1) in.carStance = drive::Stance::AirOut;
+            else if (vs.stance == 2) in.carStance = drive::Stance::Cheetah;
+            else if (vs.stance == 3) in.carStance = drive::Stance::AxleLift;
+        }
+        g_shadow.tick(in);
+    }
+    if (currentScr == &scrSettings)
+        scrSettings.loop();
+    else if (currentScr == &scrManual)
         scrManual.loop();
     else
         scrDrive.loop();
@@ -500,13 +1327,32 @@ SIM_EXPORT void sim_touch(int pressed, int x, int y)
     g_touchDown = pressed != 0;
 }
 
-SIM_EXPORT void sim_set_linked(int linked) { car::linked = linked != 0; }
+SIM_EXPORT void sim_set_linked(int linked)
+{
+    if (g_live)
+        return;
+    const bool was = car::linked;
+    car::linked = linked != 0;
+    if (car::linked && !was)
+    {
+        g_authResult = AUTHRESULT_SUCCESS;
+        onBLEConnectionCompleted();
+    }
+    else if (!car::linked)
+    {
+        g_vsValid = false;
+        g_valveBits = 0;
+        car::valves = 0;
+    }
+}
 SIM_EXPORT void sim_set_can(int can) { car::can = can != 0; }
 
 // Emulate another client changing the manifold's active preset (0 air out .. 4 spare).
 SIM_EXPORT void sim_set_preset(int preset)
 {
     if (preset < 0 || preset >= MAX_PROFILE_COUNT)
+        return;
+    if (g_live)
         return;
     car::activePreset = preset;
 }
@@ -524,7 +1370,7 @@ SIM_EXPORT void sim_set_speed(float mph)
 {
     car::mph = clampf(mph, 0.0f, 250.0f);
     if (car::gear == CAN_GEAR_P && car::mph > 0.0f)
-        car::gear = CAN_GEAR_D; // rolling while "P" is contradictory: the slider pulls it into Drive, as in the mock
+        car::gear = CAN_GEAR_D;
 }
 
 SIM_EXPORT uintptr_t sim_fb_ptr() { return (uintptr_t)g_fb; }
@@ -543,33 +1389,58 @@ SIM_EXPORT int sim_toast_ms()
 // Debug/verification readout for the JS shell (not used by the UI).
 SIM_EXPORT const char *sim_state_json()
 {
-    static char buf[1024];
+    static char buf[3072];
     static const char *kMode[] = {"Offline", "NoData", "Park", "Stopped", "Moving", "Highway", "Other"};
     static const char *kPresetName[] = {"air out", "Low", "Medium", "High", "spare"};
     const int mode = (int)g_shadow.mode();
     const char *modeName = (mode >= 0 && mode < 7) ? kMode[mode] : "?";
-    const int preset = car::activePreset;
+    int preset = car::activePreset;
+    int dispGear = (int)car::gear;
+    double dispMph = (double)car::mph;
+    int dispStance = (int)car::stance;
+    if (g_live)
+    {
+        if (g_vsValid && isConnectedToManifold())
+        {
+            preset = (int)g_vs.presetIndex;
+            dispGear = (int)g_vs.gear;
+            dispMph = (double)(g_vs.speedMs * 2.2369363f);
+            dispStance = (int)g_vs.stance;
+        }
+        else
+        {
+            preset = -1;
+            dispGear = 0;
+            dispMph = 0;
+            dispStance = 0;
+        }
+    }
     const char *presetName = (preset >= 0 && preset < (int)(sizeof(kPresetName) / sizeof(kPresetName[0])))
                                  ? kPresetName[preset]
                                  : "?";
     const bool ready = profilePressures[drive::kPresetLow][0] > 0 && profilePressures[drive::kPresetLow][1] > 0 &&
                        profilePressures[drive::kPresetMed][0] > 0 && profilePressures[drive::kPresetMed][1] > 0 &&
                        profilePressures[drive::kPresetHigh][0] > 0 && profilePressures[drive::kPresetHigh][1] > 0;
+    const char *scrName = (currentScr == &scrManual) ? "manual" : ((currentScr == &scrSettings) ? "settings" : "drive");
     snprintf(buf, sizeof(buf),
-             "{\"linked\":%d,\"can\":%d,\"gear\":%d,\"mph\":%.2f,\"stance\":%d,\"preset\":%d,\"presetName\":\"%s\","
-             "\"key\":%u,\"lastAirup\":%d,\"lastSave\":%d,\"airups\":%u,\"saves\":%u,"
+             "{\"transport\":\"%s\",\"linked\":%d,\"ble\":%d,\"auth\":%d,\"can\":%d,\"gear\":%d,\"mph\":%.2f,\"stance\":%d,"
+             "\"preset\":%d,\"presetName\":\"%s\",\"key\":%u,\"lastAirup\":%d,\"lastSave\":%d,\"airups\":%u,\"saves\":%u,"
              "\"w\":[%.1f,%.1f,%.1f,%.1f],\"front\":%.1f,\"rear\":%.1f,\"trim\":[%.1f,%.1f,%.1f,%.1f],"
              "\"mode\":\"%s\",\"screen\":\"%s\",\"ready\":%d,\"toast\":\"%s\",\"toastMs\":%d,"
-             "\"settings\":%u,\"packets\":%u,\"frame\":%u,\"presets\":[[%d,%d,%d,%d],[%d,%d,%d,%d],[%d,%d,%d,%d]],"
-             "\"p0\":[%d,%d,%d,%d],\"p4\":[%d,%d,%d,%d]}",
-             car::linked ? 1 : 0, car::can ? 1 : 0, (int)car::gear, (double)car::mph, (int)car::stance,
+             "\"settings\":%u,\"packets\":%u,\"frame\":%u,\"valves\":%u,\"presets\":[[%d,%d,%d,%d],[%d,%d,%d,%d],[%d,%d,%d,%d]],"
+             "\"p0\":[%d,%d,%d,%d],\"p4\":[%d,%d,%d,%d],"
+             "\"cfg\":{\"bagMax\":%u,\"shutoff\":%u,\"on\":%u,\"off\":%u,\"flags\":%u,\"sensorMax\":%u,\"stretchBelow\":%u,"
+             "\"stretch\":%u,\"crank\":%u,\"auxMode\":%u,\"auxUnit\":%u,\"auxTime\":%u,\"auxInterval\":%u},"
+             "\"statusText\":\"%s\"}",
+             g_live ? "live" : "fake", isConnectedToManifold() ? 1 : 0, g_bleConnected ? 1 : 0, (int)g_authResult,
+             car::can ? 1 : 0, dispGear, dispMph, dispStance,
              preset, presetName, (unsigned)scrDrive.chosenPreset(), g_lastAirup, g_lastSave,
              (unsigned)g_airups, (unsigned)g_saves,
              (double)car::w[0], (double)car::w[1], (double)car::w[2], (double)car::w[3],
-             (double)((car::w[0] + car::w[2]) / 2.0f), (double)((car::w[1] + car::w[3]) / 2.0f),
+             (double)currentPressures[0], (double)currentPressures[1],
              (double)car::trim[0], (double)car::trim[1], (double)car::trim[2], (double)car::trim[3], modeName,
-             (currentScr == &scrManual) ? "manual" : "drive", ready ? 1 : 0, sim_toast_text(), sim_toast_ms(),
-             (unsigned)g_settingsClicks, (unsigned)g_packets, (unsigned)g_frameGen,
+             scrName, ready ? 1 : 0, sim_toast_text(), sim_toast_ms(),
+             (unsigned)g_settingsClicks, (unsigned)g_packets, (unsigned)g_frameGen, (unsigned)g_valveBits,
              profilePressures[drive::kPresetLow][0], profilePressures[drive::kPresetLow][1],
              profilePressures[drive::kPresetLow][2], profilePressures[drive::kPresetLow][3],
              profilePressures[drive::kPresetMed][0], profilePressures[drive::kPresetMed][1],
@@ -577,6 +1448,17 @@ SIM_EXPORT const char *sim_state_json()
              profilePressures[drive::kPresetHigh][0], profilePressures[drive::kPresetHigh][1],
              profilePressures[drive::kPresetHigh][2], profilePressures[drive::kPresetHigh][3],
              profilePressures[0][0], profilePressures[0][1], profilePressures[0][2], profilePressures[0][3],
-             profilePressures[4][0], profilePressures[4][1], profilePressures[4][2], profilePressures[4][3]);
+             profilePressures[4][0], profilePressures[4][1], profilePressures[4][2], profilePressures[4][3],
+             (unsigned)*util_configValues._bagMaxPressure(), (unsigned)*util_configValues._systemShutoffTimeM(),
+             (unsigned)*util_configValues._compressorOnPSI(), (unsigned)*util_configValues._compressorOffPSI(),
+             (unsigned)*util_configValues._configFlagsBits(), (unsigned)*util_configValues._pressureSensorMax(),
+             (unsigned)*util_configValues._AirUpBagStretchTriggerBelowPressure(),
+             (unsigned)*util_configValues._AirUpBagStretchPressure(),
+             (unsigned)*util_configValues._compressorCrankOffset(),
+             (unsigned)util_configValues._auxillaryOutputConfig()->mode,
+             (unsigned)util_configValues._auxillaryOutputConfig()->timeUnit,
+             (unsigned)util_configValues._auxillaryOutputConfig()->time,
+             (unsigned)util_configValues._auxillaryOutputConfig()->interval,
+             util_statusRequestPacket.getStatus().c_str());
     return buf;
 }
