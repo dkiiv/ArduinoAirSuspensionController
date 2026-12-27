@@ -9,6 +9,8 @@ runs it in the browser against a fake car, so the web demo is the ESP32 UI.
 - LVGL 9.4 in `Wireless_Controller/.pio/libdeps/controller_ws3p5_release/lvgl` — if missing, run
   `pio run -e controller_ws3p5_release` in `Wireless_Controller` once.
 
+Hosted copy (auto-deployed from `dist/index.html`): <https://controller.4xavior.com>
+
 ## Build and open
     cd tools/controller-web-sim && ./build.sh        # -> dist/index.html (self-contained, no network)
     open dist/index.html                             # file:// works; canvas 480x320 shown at 2x
