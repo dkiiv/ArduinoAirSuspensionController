@@ -220,19 +220,21 @@ void ScrDrive::build()
     {
         keyX_ = 8; keyW_ = 200; keyH_ = 96; keyTop_[0] = 8; keyTop_[1] = 112; keyTop_[2] = 216;
         scaleX_ = 216; scaleY_ = 8; lineH_ = 280; pts_[0] = 284; pts_[1] = 248; pts_[2] = 144; pts_[3] = 40;
-        // Park: tools take 25 % of the action area (12.5 % each): action 172x228 + two 86x76 buttons.
-        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 228;
-        manX_ = 300; manY_ = 236; manW_ = 86; manH_ = 76;
-        setX_ = 386; setY_ = 236; setW_ = 86; setH_ = 76;
+        // Park: Air out 172x220, then an 8 px gutter to a row of two 82x76 tool buttons (8 px
+        // between them too) — the tools are no longer flush against Air out or each other.
+        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 220;
+        manX_ = 300; manY_ = 236; manW_ = 82; manH_ = 76;
+        setX_ = 390; setY_ = 236; setW_ = 82; setH_ = 76;
     }
     else
     {
         keyX_ = 12; keyW_ = 212; keyH_ = 108; keyTop_[0] = 12; keyTop_[1] = 128; keyTop_[2] = 244;
         scaleX_ = 232; scaleY_ = 12; lineH_ = 316; pts_[0] = 316; pts_[1] = 274; pts_[2] = 158; pts_[3] = 42;
-        // Park portrait: action 218x104 (75 %), tools column 74x104 split into two 74x52 (12.5 % each).
+        // Park portrait: Air out 214x104, 8 px gutter, then two 74x48 tool buttons stacked with
+        // an 8 px gap (they used to touch Air out and each other).
         actX_ = 12; actY_ = 364; actW_ = 296; actH_ = 104; actHPark_ = 104;
-        manX_ = 234; manY_ = 364; manW_ = 74; manH_ = 52;
-        setX_ = 234; setY_ = 416; setW_ = 74; setH_ = 52;
+        manX_ = 234; manY_ = 364; manW_ = 74; manH_ = 48;
+        setX_ = 234; setY_ = 420; setW_ = 74; setH_ = 48;
     }
 
     static const char *kNames[3] = {"High", "Medium", "Low"};
@@ -485,7 +487,7 @@ void ScrDrive::render()
         if (park)
         {
             if (land_) lv_obj_set_size(act, actW_, actHPark_);
-            else lv_obj_set_size(act, actW_ - 78, actH_); // portrait: 218 of 296 wide
+            else lv_obj_set_size(act, actW_ - 82, actH_); // portrait: 214 of 296 wide
         }
         else
         {
@@ -545,7 +547,7 @@ void ScrDrive::render()
     {
         // Centre it in the action area the button would occupy. With the Park tools visible that is
         // the 75 % area (landscape 172x228, portrait 218x104), so it never sits under the tools.
-        lv_obj_set_width(msg, (showParkTools && !land_) ? (actW_ - 78) : actW_);
+        lv_obj_set_width(msg, (showParkTools && !land_) ? (actW_ - 82) : actW_);
         lv_obj_update_layout(msg);
         const int areaH = (showParkTools && land_) ? actHPark_ : actH_;
         const int mh = lv_obj_get_height(msg);

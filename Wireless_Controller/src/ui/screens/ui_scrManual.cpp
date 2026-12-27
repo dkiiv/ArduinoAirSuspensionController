@@ -107,12 +107,13 @@ void ScrManual::init(lv_obj_t *parent)
     }
     land_ = isLandscape();
 
-    // Two rows of pills with the Back button and the "Manual" title in the band BETWEEN them:
-    // on a 3.5 in panel the middle band is what keeps the rows far enough apart to hit the
-    // arrows in a car. The pill height is derived from the screen so the gaps stay even.
+    // Two rows of pills with the Back button and the "Manual" title in the band BETWEEN them.
+    // The band is 64 px tall so Back (44 px) has 10 px of padding above and below it, plus the
+    // 6 px row gaps and a 6 px dead strip at each arrow's band-facing edge (see hitInset) — a
+    // thumb aiming for Back cannot catch FD-down or RD-up (22 px effective clearance).
     const int scrW = land_ ? 480 : 320, scrH = land_ ? 320 : 480;
-    const int margin = land_ ? 6 : 8, gap = land_ ? 6 : 8, midH = 48;
-    const int ph = (scrH - 2 * margin - 2 * gap - midH) / 2; // 124 landscape, 200 portrait
+    const int margin = land_ ? 4 : 8, gap = land_ ? 6 : 8, midH = 64;
+    const int ph = (scrH - 2 * margin - 2 * gap - midH) / 2; // 118 landscape, 192 portrait
     const int midY = margin + ph + gap;
     const int py[2] = {margin, midY + midH + gap};
 
@@ -136,7 +137,8 @@ void ScrManual::init(lv_obj_t *parent)
     const int pw = land_ ? 140 : 92;
     const int px[3] = {land_ ? 16 : 12, land_ ? 170 : 114, land_ ? 324 : 216};
     const int innerW = pw - 2, innerH = ph - 2;
-    const int arrowH = land_ ? 39 : 66;
+    const int arrowH = land_ ? 36 : 66;
+    const int hitInset = 6; // dead strip on an arrow's outer edge, next to the screen edge / middle band
     const int bandH = innerH - 2 * arrowH, bandY = arrowH;
 
     for (int i = 0; i < 6; i++)
@@ -144,7 +146,13 @@ void ScrManual::init(lv_obj_t *parent)
         Pill &p = pills[i];
         lv_obj_t *card = plain(this->scr, px[i % 3], py[i / 3], pw, ph, M_SURF, M_HAIR, 1, 14);
 
-        p.up = plain(card, 0, 0, innerW, arrowH, M_SURF, M_SURF, 0, 0);
+        // Transparent arrow dock (visual area) with the clickable area trimmed by hitInset on the
+        // edge that faces the outer screen edge / the middle band. Row 2's up-arrow top edge and
+        // row 1's down-arrow bottom edge are the ones next to Back.
+        lv_obj_t *upDock = plain(card, 0, 0, innerW, arrowH, M_SURF, M_SURF, 0, 0);
+        lv_obj_remove_flag(upDock, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(upDock, LV_OPA_TRANSP, 0);
+        p.up = plain(upDock, 0, hitInset, innerW, arrowH - hitInset, M_SURF, M_SURF, 0, 0);
         lv_obj_set_style_bg_opa(p.up, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(p.up, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(p.up, pillCb, LV_EVENT_PRESSED, (void *)(uintptr_t)(i * 2 + 0));
@@ -156,7 +164,10 @@ void ScrManual::init(lv_obj_t *parent)
         lv_label_set_text(p.upLbl, LV_SYMBOL_UP);
         lv_obj_center(p.upLbl);
 
-        p.dn = plain(card, 0, innerH - arrowH, innerW, arrowH, M_SURF, M_SURF, 0, 0);
+        lv_obj_t *dnDock = plain(card, 0, innerH - arrowH, innerW, arrowH, M_SURF, M_SURF, 0, 0);
+        lv_obj_remove_flag(dnDock, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(dnDock, LV_OPA_TRANSP, 0);
+        p.dn = plain(dnDock, 0, 0, innerW, arrowH - hitInset, M_SURF, M_SURF, 0, 0);
         lv_obj_set_style_bg_opa(p.dn, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(p.dn, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(p.dn, pillCb, LV_EVENT_PRESSED, (void *)(uintptr_t)(i * 2 + 1));
