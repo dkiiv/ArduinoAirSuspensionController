@@ -107,8 +107,18 @@ void ScrManual::init(lv_obj_t *parent)
     }
     land_ = isLandscape();
 
-    // Back pill (top left) and centred title.
-    lv_obj_t *back = plain(this->scr, 8, 8, 86, 44, M_SURF, M_HAIR, 1, 22);
+    // Two rows of pills with the Back button and the "Manual" title in the band BETWEEN them:
+    // on a 3.5 in panel the middle band is what keeps the rows far enough apart to hit the
+    // arrows in a car. The pill height is derived from the screen so the gaps stay even.
+    const int scrW = land_ ? 480 : 320, scrH = land_ ? 320 : 480;
+    const int margin = land_ ? 6 : 8, gap = land_ ? 6 : 8, midH = 48;
+    const int ph = (scrH - 2 * margin - 2 * gap - midH) / 2; // 124 landscape, 200 portrait
+    const int midY = margin + ph + gap;
+    const int py[2] = {margin, midY + midH + gap};
+
+    lv_obj_t *mid = plain(this->scr, 0, midY, scrW, midH, M_BG, M_BG, 0, 0);
+    lv_obj_remove_flag(mid, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *back = plain(mid, 8, (midH - 44) / 2, 86, 44, M_SURF, M_HAIR, 1, 22);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, backCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *backLbl = lv_label_create(back);
@@ -116,19 +126,18 @@ void ScrManual::init(lv_obj_t *parent)
     lv_obj_set_style_text_color(backLbl, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
     lv_obj_center(backLbl);
-    lv_obj_t *title = lv_label_create(this->scr);
+    lv_obj_t *title = lv_label_create(mid);
     lv_obj_set_style_text_font(title, &font_mont_30, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(title, "Manual");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_center(title);
 
     // Sized for a 3.5 in panel seen inside a car: names 16 px, values 20 px bold, arrows 24 px.
-    const int pw = land_ ? 140 : 92, ph = land_ ? 124 : 170;
+    const int pw = land_ ? 140 : 92;
     const int px[3] = {land_ ? 16 : 12, land_ ? 170 : 114, land_ ? 324 : 216};
-    const int py[2] = {land_ ? 58 : 74, land_ ? 186 : 252};
     const int innerW = pw - 2, innerH = ph - 2;
-    const int arrowH = land_ ? 39 : 56;
-    const int bandH = land_ ? 44 : 56, bandY = arrowH;
+    const int arrowH = land_ ? 39 : 66;
+    const int bandH = innerH - 2 * arrowH, bandY = arrowH;
 
     for (int i = 0; i < 6; i++)
     {
