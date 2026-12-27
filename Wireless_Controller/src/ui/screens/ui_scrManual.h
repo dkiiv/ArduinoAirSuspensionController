@@ -26,7 +26,7 @@ public:
 private:
     struct Pill
     {
-        lv_obj_t *up = nullptr, *dn = nullptr, *upLbl = nullptr, *dnLbl = nullptr, *val = nullptr;
+        lv_obj_t *up = nullptr, *dn = nullptr, *upLbl = nullptr, *dnLbl = nullptr, *nm = nullptr, *val = nullptr;
         int lastVal = -9999;
     };
     void paintArrow(int idx, int dir, bool down);

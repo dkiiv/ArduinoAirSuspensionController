@@ -5,9 +5,10 @@
 #include "ui_scrManual.h"
 #include "ui/ui.h"
 
-LV_FONT_DECLARE(font_mont_20)
-LV_FONT_DECLARE(font_mont_16)
-LV_FONT_DECLARE(font_mont_14)
+LV_FONT_DECLARE(font_mont_30) // title
+LV_FONT_DECLARE(font_mont_20) // values
+LV_FONT_DECLARE(font_mont_18) // Back
+LV_FONT_DECLARE(font_mont_16) // pill names
 
 ScrManual scrManual;
 
@@ -107,26 +108,27 @@ void ScrManual::init(lv_obj_t *parent)
     land_ = isLandscape();
 
     // Back pill (top left) and centred title.
-    lv_obj_t *back = plain(this->scr, 10, 8, 98, 44, M_SURF, M_HAIR, 1, 22);
+    lv_obj_t *back = plain(this->scr, 8, 8, 86, 44, M_SURF, M_HAIR, 1, 22);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, backCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *backLbl = lv_label_create(back);
-    lv_obj_set_style_text_font(backLbl, &font_mont_16, 0);
+    lv_obj_set_style_text_font(backLbl, &font_mont_18, 0);
     lv_obj_set_style_text_color(backLbl, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
     lv_obj_center(backLbl);
     lv_obj_t *title = lv_label_create(this->scr);
-    lv_obj_set_style_text_font(title, &font_mont_20, 0);
+    lv_obj_set_style_text_font(title, &font_mont_30, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(title, "Manual");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 16);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
 
-    const int pw = land_ ? 140 : 92, ph = land_ ? 110 : 150;
+    // Sized for a 3.5 in panel seen inside a car: names 16 px, values 20 px bold, arrows 24 px.
+    const int pw = land_ ? 140 : 92, ph = land_ ? 124 : 170;
     const int px[3] = {land_ ? 16 : 12, land_ ? 170 : 114, land_ ? 324 : 216};
-    const int py[2] = {land_ ? 62 : 70, land_ ? 186 : 236};
+    const int py[2] = {land_ ? 58 : 74, land_ ? 186 : 252};
     const int innerW = pw - 2, innerH = ph - 2;
-    const int arrowH = innerH * 44 / 100;
-    const int bandH = 30, bandY = (innerH - bandH) / 2;
+    const int arrowH = land_ ? 39 : 56;
+    const int bandH = land_ ? 44 : 56, bandY = arrowH;
 
     for (int i = 0; i < 6; i++)
     {
@@ -140,7 +142,7 @@ void ScrManual::init(lv_obj_t *parent)
         lv_obj_add_event_cb(p.up, pillCb, LV_EVENT_RELEASED, (void *)(uintptr_t)(i * 2 + 0));
         lv_obj_add_event_cb(p.up, pillCb, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)(i * 2 + 0));
         p.upLbl = lv_label_create(p.up);
-        lv_obj_set_style_text_font(p.upLbl, land_ ? &lv_font_montserrat_20 : &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_font(p.upLbl, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_color(p.upLbl, lv_color_hex(M_TEXT), 0);
         lv_label_set_text(p.upLbl, LV_SYMBOL_UP);
         lv_obj_center(p.upLbl);
@@ -152,7 +154,7 @@ void ScrManual::init(lv_obj_t *parent)
         lv_obj_add_event_cb(p.dn, pillCb, LV_EVENT_RELEASED, (void *)(uintptr_t)(i * 2 + 1));
         lv_obj_add_event_cb(p.dn, pillCb, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)(i * 2 + 1));
         p.dnLbl = lv_label_create(p.dn);
-        lv_obj_set_style_text_font(p.dnLbl, land_ ? &lv_font_montserrat_20 : &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_font(p.dnLbl, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_color(p.dnLbl, lv_color_hex(M_TEXT), 0);
         lv_label_set_text(p.dnLbl, LV_SYMBOL_DOWN);
         lv_obj_center(p.dnLbl);
@@ -160,12 +162,16 @@ void ScrManual::init(lv_obj_t *parent)
         // Centre band with the two-line name and live value; taps fall through to the arrows.
         lv_obj_t *band = plain(card, 0, bandY, innerW, bandH, M_BAND, M_HAIR, 1, 0);
         lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
+        p.nm = lv_label_create(band);
+        lv_obj_set_style_text_font(p.nm, &font_mont_16, 0);
+        lv_obj_set_style_text_color(p.nm, lv_color_hex(M_DIM), 0);
+        lv_label_set_text(p.nm, kPills[i].name);
+        lv_obj_align(p.nm, LV_ALIGN_TOP_MID, 0, land_ ? 3 : 6);
         p.val = lv_label_create(band);
-        lv_obj_set_style_text_font(p.val, &font_mont_14, 0);
-        lv_obj_set_style_text_color(p.val, lv_color_hex(M_DIM), 0);
-        lv_obj_set_style_text_align(p.val, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text_fmt(p.val, "%s", kPills[i].name);
-        lv_obj_center(p.val);
+        lv_obj_set_style_text_font(p.val, &font_mont_20, 0);
+        lv_obj_set_style_text_color(p.val, lv_color_hex(M_TEXT), 0);
+        lv_label_set_text(p.val, "0");
+        lv_obj_align(p.val, LV_ALIGN_BOTTOM_MID, 0, land_ ? -3 : -6);
     }
 }
 
@@ -183,7 +189,7 @@ void ScrManual::loop()
         if (v != pills[i].lastVal || hs != lastHs_)
         {
             pills[i].lastVal = v;
-            lv_label_set_text_fmt(pills[i].val, "%s\n%d%s", d.name, v, hs ? "%" : "psi");
+            lv_label_set_text_fmt(pills[i].val, "%d%s", v, hs ? "%" : "psi");
         }
     }
     lastHs_ = hs;

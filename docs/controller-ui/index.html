@@ -339,7 +339,7 @@ LAYOUTS.c = (() => {
   // Manual pills: [id, label, wheels]. Wheel order FP, RP, FD, RD (front = 0, 2; rear = 1, 3).
   const PILLS = [['fd', 'FD', [2]], ['fa', 'Front axle', [0, 2]], ['fp', 'FP', [0]], ['rd', 'RD', [3]], ['ra', 'Rear axle', [1, 3]], ['rp', 'RP', [1]]];
   const pillsHtml = PILLS.map(([id, name, w], i) =>
-    `<div class="c-pill c-p${i + 1}" data-id="${id}" data-w="${w.join(',')}"><button class="up">\u25B2</button><div class="lab">${name}</div><button class="dn">\u25BC</button></div>`).join('');
+    `<div class="c-pill c-p${i + 1}" data-id="${id}" data-w="${w.join(',')}"><button class="up">\u25B2</button><div class="lab"><span class="nm">${name}</span><span class="vl"></span></div><button class="dn">\u25BC</button></div>`).join('');
   // Manual control glyph: two stacked chevrons, up over down ("raise or lower"). Icon only; no words.
   const CHEV = '<svg viewBox="0 0 40 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16 L20 4 L34 16"/><path d="M6 24 L20 36 L34 24"/></g></svg>';
   // Settings glyph (LV_SYMBOL_SETTINGS on the panel).
@@ -422,20 +422,23 @@ LAYOUTS.c = (() => {
 .lay-c .c-layer{position:absolute;left:0;top:0;width:100%;height:100%;background:#0A0B0D;z-index:5;display:none}
 .lay-c .c-layer.on{display:block;animation:c-in .14s ease}
 @keyframes c-in{from{opacity:0}to{opacity:1}}
-.lay-c .c-back{left:10px;top:8px;width:98px;height:44px;background:#16181B;border-color:#24272B;border-radius:22px;font:600 16px/20px Montserrat,sans-serif;letter-spacing:0}
+.lay-c .c-back{left:8px;top:8px;width:86px;height:44px;background:#16181B;border-color:#24272B;border-radius:22px;font:600 18px/20px Montserrat,sans-serif;letter-spacing:0}
 .lay-c .c-back:active{background:#F2F4F6;border-color:#F2F4F6;color:#0C0E10}
-.lay-c .c-mtitle{position:absolute;left:0;right:0;top:16px;text-align:center;font:600 20px/26px Montserrat,sans-serif;color:#F4F6F7}
-.lay-c .c-pill{position:absolute;width:92px;height:150px;background:#16181B;border:1px solid #24272B;border-radius:14px;overflow:hidden}
-.lay-c.land .c-pill{width:140px;height:110px}
-.lay-c .c-pill button{position:absolute;left:0;width:100%;height:44%;background:transparent;border:0;border-radius:0;color:#F4F6F7;font:600 22px/1 Montserrat,sans-serif;transition:background-color .1s ease,color .1s ease}
+.lay-c .c-mtitle{position:absolute;left:0;right:0;top:12px;text-align:center;font:600 30px/34px Montserrat,sans-serif;color:#F4F6F7}
+.lay-c .c-pill{position:absolute;width:92px;height:170px;background:#16181B;border:1px solid #24272B;border-radius:14px;overflow:hidden}
+.lay-c.land .c-pill{width:140px;height:124px}
+.lay-c .c-pill button{position:absolute;left:0;width:100%;height:56px;background:transparent;border:0;border-radius:0;color:#F4F6F7;font:600 24px/1 Montserrat,sans-serif;transition:background-color .1s ease,color .1s ease}
+.lay-c.land .c-pill button{height:39px}
 .lay-c .c-pill .up{top:0}
 .lay-c .c-pill .dn{bottom:0}
 .lay-c .c-pill button.is-down{background:#F2F4F6;color:#0C0E10}
-.lay-c .c-pill .lab{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);padding:4px 0;text-align:center;font:500 11px/13px Montserrat,sans-serif;background:#0F1113;border-top:1px solid #24272B;border-bottom:1px solid #24272B;color:#A0A6AC;pointer-events:none;white-space:pre}
-.lay-c.land .c-pill .lab{font-size:13px;line-height:15px}
-.lay-c .c-p1{left:12px;top:70px}.lay-c .c-p2{left:114px;top:70px}.lay-c .c-p3{left:216px;top:70px}
-.lay-c .c-p4{left:12px;top:236px}.lay-c .c-p5{left:114px;top:236px}.lay-c .c-p6{left:216px;top:236px}
-.lay-c.land .c-p1{left:16px;top:62px}.lay-c.land .c-p2{left:170px;top:62px}.lay-c.land .c-p3{left:324px;top:62px}
+.lay-c .c-pill .lab{position:absolute;left:0;right:0;top:56px;height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;text-align:center;background:#0F1113;border-top:1px solid #24272B;border-bottom:1px solid #24272B;pointer-events:none;white-space:nowrap}
+.lay-c.land .c-pill .lab{top:39px;height:44px}
+.lay-c .c-pill .lab .nm{font:500 16px/18px Montserrat,sans-serif;color:#A0A6AC}
+.lay-c .c-pill .lab .vl{font:600 20px/22px Montserrat,sans-serif;color:#F4F6F7}
+.lay-c .c-p1{left:12px;top:74px}.lay-c .c-p2{left:114px;top:74px}.lay-c .c-p3{left:216px;top:74px}
+.lay-c .c-p4{left:12px;top:252px}.lay-c .c-p5{left:114px;top:252px}.lay-c .c-p6{left:216px;top:252px}
+.lay-c.land .c-p1{left:16px;top:58px}.lay-c.land .c-p2{left:170px;top:58px}.lay-c.land .c-p3{left:324px;top:58px}
 .lay-c.land .c-p4{left:16px;top:186px}.lay-c.land .c-p5{left:170px;top:186px}.lay-c.land .c-p6{left:324px;top:186px}
 .lay-c .c-settitle{position:absolute;left:0;right:0;top:120px;text-align:center;font:600 34px/42px Montserrat,sans-serif}
 .lay-c .c-setnote{position:absolute;left:0;right:0;top:176px;text-align:center;font:500 16px/24px Montserrat,sans-serif;color:#A0A6AC}
@@ -468,13 +471,12 @@ LAYOUTS.c = (() => {
       const fillLbl = $('.c-fill span'), set = $('.c-set'), msg = $('.c-msg');
       const manBtn = $('.c-man'), manualLayer = $('.c-manual'), settingsLayer = $('.c-settings'), toastEl = $('.c-toast');
       const pillEls = [...root.querySelectorAll('.c-pill')];
-      const pillLab = pillEls.map((p) => p.querySelector('.lab'));
+      const pillLab = pillEls.map((p) => p.querySelector('.lab .vl'));
       let view = 'drive';
       pillEls.forEach((p, i) => {
         const wheels = p.dataset.w.split(',').map(Number);
         SIM.bindManual(p.querySelector('.up'), wheels, +1);
         SIM.bindManual(p.querySelector('.dn'), wheels, -1);
-        if (!pillLab[i].textContent) pillLab[i].textContent = PILLS[i][1];
       });
       manBtn.addEventListener('click', () => { view = 'manual'; SIM.emit(); });
       set.addEventListener('click', () => { view = 'settings'; SIM.emit(); });
@@ -535,7 +537,7 @@ LAYOUTS.c = (() => {
           pillEls.forEach((p, i) => {
             const ws = p.dataset.w.split(',').map(Number);
             const v = ws.reduce((a, k) => a + s.w[k], 0) / ws.length;
-            put(pillLab[i], 'text', PILLS[i][1] + '\n' + Math.round(v) + '%');
+            put(pillLab[i], 'text', Math.round(v) + '%');
           });
 
           show(act, !!a);

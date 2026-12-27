@@ -82,7 +82,8 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
   secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
 - **Manual screen:** rebuilt to match the drive screen (`ui_scrManual.*`): own Back pill, centred title,
   six dark pill cards with up/down chevrons and a centre band showing the corner/axle name and live
-  value (Montserrat Medium 14). Held arrows turn white. Leaving the screen closes all valves.
+  value. Sized for the 3.5 in in-car panel: title 30 px, values 20 px SemiBold white, names 16 px
+  grey, arrows 24 px, Back 18 px. Held arrows turn white. Leaving the screen closes all valves.
 - **Settings screen:** the existing options page is re-skinned centrally under `ENABLE_DRIVE_UI`:
   default theme palette is the OEM+ one (blue `#4C8DFF`, slate `#2A3038`, near-black `#0A0B0D`), section
   headers are quiet grey, option buttons are dark cards with a hairline border, text fields are dark
