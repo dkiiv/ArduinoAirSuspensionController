@@ -41,7 +41,7 @@ private:
     lv_obj_t *line = nullptr, *riser = nullptr, *tickF = nullptr, *tickR = nullptr;
     lv_obj_t *needleF = nullptr, *needleR = nullptr;
     lv_obj_t *act = nullptr, *actLbl = nullptr, *fill = nullptr, *msg = nullptr, *setBtn = nullptr;
-    lv_obj_t *manualBtn = nullptr, *manualLbl = nullptr;
+    lv_obj_t *manualBtn = nullptr;
     uint32_t suppressClickUntil = 0; // a long press (save) is followed by a release; never treat it as a tap
 
     drive::DriveMode dm_;

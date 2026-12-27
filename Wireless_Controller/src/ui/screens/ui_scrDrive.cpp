@@ -207,17 +207,19 @@ void ScrDrive::build()
     {
         keyX_ = 8; keyW_ = 200; keyH_ = 96; keyTop_[0] = 8; keyTop_[1] = 112; keyTop_[2] = 216;
         scaleX_ = 216; scaleY_ = 8; lineH_ = 280; pts_[0] = 284; pts_[1] = 248; pts_[2] = 144; pts_[3] = 40;
-        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 248;
-        manX_ = 300; manY_ = 264; manW_ = 82; manH_ = 48;
-        setX_ = 390; setY_ = 264; setW_ = 82; setH_ = 48;
+        // Park: tools take 25 % of the action area (12.5 % each): action 172x228 + two 86x76 buttons.
+        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 228;
+        manX_ = 300; manY_ = 236; manW_ = 86; manH_ = 76;
+        setX_ = 386; setY_ = 236; setW_ = 86; setH_ = 76;
     }
     else
     {
         keyX_ = 12; keyW_ = 212; keyH_ = 108; keyTop_[0] = 12; keyTop_[1] = 128; keyTop_[2] = 244;
         scaleX_ = 232; scaleY_ = 12; lineH_ = 316; pts_[0] = 316; pts_[1] = 274; pts_[2] = 158; pts_[3] = 42;
+        // Park portrait: action 218x104 (75 %), tools column 74x104 split into two 74x52 (12.5 % each).
         actX_ = 12; actY_ = 364; actW_ = 296; actH_ = 104; actHPark_ = 104;
-        manX_ = 260; manY_ = 364; manW_ = 48; manH_ = 48;
-        setX_ = 260; setY_ = 420; setW_ = 48; setH_ = 48;
+        manX_ = 234; manY_ = 364; manW_ = 74; manH_ = 52;
+        setX_ = 234; setY_ = 416; setW_ = 74; setH_ = 52;
     }
 
     static const char *kNames[3] = {"High", "Medium", "Low"};
@@ -271,13 +273,43 @@ void ScrDrive::build()
     lv_obj_add_flag(msg, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(msg, LV_OBJ_FLAG_CLICKABLE);
 
-    // Park-only: Manual (upstream-style corner/axle pills) and Settings, side by side below Air out.
+    // Park-only: Manual (icon only: a car with up/down chevrons = "raise or lower the car") and
+    // Settings (gear), sharing 25 % of the action area under / beside Air out.
     manualBtn = box(root, manX_, manY_, manW_, manH_, C_BG, 0x737C81, 3, 6);
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(manualBtn, manualEventCb, LV_EVENT_CLICKED, NULL);
-    manualLbl = label(manualBtn, &font_b612r_18, C_TEXT);
-    lv_label_set_text(manualLbl, "Manual");
-    lv_obj_center(manualLbl);
+    {
+        // Built from primitives so it needs no bitmap: body, cabin, two wheels, two chevrons.
+        const int ox = land_ ? 12 : 11, oy = land_ ? 17 : 8;
+        auto shape = [&](int x, int y, int w, int h, int r) {
+            lv_obj_t *o = box(manualBtn, ox + x, oy + y, w, h, C_TEXT, C_TEXT, 0, r);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        };
+        if (land_)
+        {
+            shape(0, 17, 44, 12, 5);
+            shape(9, 9, 23, 11, 5);
+            shape(8, 26, 10, 10, LV_RADIUS_CIRCLE);
+            shape(30, 26, 10, 10, LV_RADIUS_CIRCLE);
+        }
+        else
+        {
+            shape(0, 14, 36, 10, 4);
+            shape(7, 7, 19, 9, 4);
+            shape(6, 21, 9, 9, LV_RADIUS_CIRCLE);
+            shape(24, 21, 9, 9, LV_RADIUS_CIRCLE);
+        }
+        lv_obj_t *up = lv_label_create(manualBtn);
+        lv_obj_t *dn = lv_label_create(manualBtn);
+        lv_obj_set_style_text_font(up, land_ ? &lv_font_montserrat_18 : &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(dn, land_ ? &lv_font_montserrat_18 : &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(up, lv_color_hex(C_TEXT), 0);
+        lv_obj_set_style_text_color(dn, lv_color_hex(C_TEXT), 0);
+        lv_label_set_text(up, LV_SYMBOL_UP);
+        lv_label_set_text(dn, LV_SYMBOL_DOWN);
+        lv_obj_set_pos(up, ox + (land_ ? 46 : 36), oy + (land_ ? 4 : 1));
+        lv_obj_set_pos(dn, ox + (land_ ? 46 : 36), oy + (land_ ? 20 : 14));
+    }
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_HIDDEN);
 
     setBtn = box(root, setX_, setY_, setW_, setH_, C_BG, 0x737C81, 3, 6);
@@ -299,7 +331,7 @@ void ScrDrive::cleanup()
     for (int i = 0; i < 4; i++) marks[i] = nullptr;
     line = riser = tickF = tickR = needleF = needleR = nullptr;
     act = actLbl = fill = msg = setBtn = nullptr;
-    manualBtn = manualLbl = nullptr;
+    manualBtn = nullptr;
     haveSig_ = false;
 }
 
@@ -450,7 +482,7 @@ void ScrDrive::render()
         if (park)
         {
             if (land_) lv_obj_set_size(act, actW_, actHPark_);
-            else lv_obj_set_size(act, actW_ - 56, actH_);
+            else lv_obj_set_size(act, actW_ - 78, actH_); // portrait: 218 of 296 wide
         }
         else
         {
@@ -518,7 +550,6 @@ void ScrDrive::render()
     const bool showParkTools = park && !off;
     disp(setBtn, showParkTools);
     disp(manualBtn, showParkTools);
-    setText(manualLbl, land_ ? "Manual" : "Man"); // the narrow portrait column fits the short form only
 }
 
 #endif /* !SCREEN_MODE_CIRCLE */

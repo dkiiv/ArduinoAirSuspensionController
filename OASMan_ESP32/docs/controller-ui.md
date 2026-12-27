@@ -26,15 +26,15 @@ The scale between the keys and the button shows where the car is: a line with fo
 heights (commanded preset plus spot twist); they read as one line when the car is level and split in
 a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
 
-**Park tools:** in Park only, two buttons sit beside the Air out button (beside it is not needed while
-moving). In landscape they are a row under Air out: **Manual** and **Settings** (gears icon), 82 x 48
-each. In portrait they are two 48 x 48 buttons stacked in the right column ("Man" / gear).
-
-- **Manual** opens the upstream manual-control screen full screen, with a Back button top-left:
-  the six hold-to-move pills (front driver, front axle, front passenger / rear driver, rear axle,
-  rear passenger) that drive the valves directly through the valve-control characteristic, exactly as
-  the old Home tab did. Like upstream it works whenever the screen is connected; it is reached from
-  Park.
+**Park tools (icons only, no words):** in Park only, the action area splits 75 % / 12.5 % / 12.5 %.
+Landscape (right column 172 x 304): Air out is 172 x 228 and two 86 x 76 buttons sit under it.
+Portrait (bottom band 296 x 104): Air out is 218 x 104 and two 74 x 52 buttons are stacked beside it.
+- **Manual** shows a car with up/down chevrons (body, cabin and wheels are LVGL rounded rectangles and
+  circles; the chevrons are LV_SYMBOL_UP / LV_SYMBOL_DOWN) and opens the upstream manual-control screen
+  full screen, with a Back button top-left: the six hold-to-move pills (front driver, front axle,
+  front passenger / rear driver, rear axle, rear passenger) that drive the valves directly through the
+  valve-control characteristic, exactly as the old Home tab did. Like upstream it works whenever the
+  screen is connected; it is reached from Park.
 - **Settings** opens the legacy Settings screen full-screen with a Back button top-left.
 - **Saving a preset:** press and HOLD (about 0.4 s) a height key (High, Medium or Low) while in Park.
   The current sensor heights are saved to that preset (`SAVECURRENTPRESSURESTOPROFILE`) and the screen
