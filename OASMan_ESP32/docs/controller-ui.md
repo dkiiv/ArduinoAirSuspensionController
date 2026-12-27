@@ -39,7 +39,8 @@ each. In portrait they are two 48 x 48 buttons stacked in the right column ("Man
 - **Saving a preset:** press and HOLD (about 0.4 s) a height key (High, Medium or Low) while in Park.
   The current sensor heights are saved to that preset (`SAVECURRENTPRESSURESTOPROFILE`) and the screen
   shows "Saved High / Medium / Low". The release that follows a hold does not also load the preset;
-  holding while not in Park or while disconnected does nothing. This replaces the old Save button.
+  holding does nothing while not in Park, while disconnected, or while a stance (Air out included) is
+  on, so a stance height can never overwrite a preset. This replaces the old Save button.
 
 With `ENABLE_DRIVE_UI 1` the old Home/Presets tabs are not built; the manual screen reuses the old
 Home pills, and driving heights come from the three keys.

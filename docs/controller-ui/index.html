@@ -108,13 +108,12 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
 
 </script>
 <script>/* sim.js */
-// Shared fake car. Layouts read `s` and act only through bindPreset / bindAction.
+// Shared fake car. Layouts read `s` and act only through bindPreset / bindAction / bindManual.
 (function () {
   // Heights as levels: -1 Air out, 0 Low, 1 Medium, 2 High. 0.25 and 1.5 sit between presets.
   // The level is only a name on the dial: the car never goes below 0 % height, and Air out is 0 %.
-  const cfg = { stop: 0.5, zero: 0.2, liftTo: 45, hyst: 3, lockMs: 400, cheetahEnd: 5 };
-  const PRESET = { low: 35, med: 50, high: 66 }; // % of travel at levels 0, 1, 2
-  const LVL = { low: 0, med: 1, high: 2, airout: -1 };
+  const cfg = { stop: 0.5, zero: 0.2, liftTo: 45, hyst: 3, lockMs: 400, cheetahEnd: 5, longPressMs: 400 };
+  const PRESET = { low: 35, med: 50, high: 66 }; // % of travel at levels 0, 1, 2 (changed by hold-to-save)
   const hOfLevel = (lv) => lv <= 0 ? (lv + 1) * PRESET.low
     : lv <= 1 ? PRESET.low + lv * (PRESET.med - PRESET.low)
     : lv <= 2 ? PRESET.med + (lv - 1) * (PRESET.high - PRESET.med)
@@ -123,20 +122,23 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
     : h <= PRESET.med ? (h - PRESET.low) / (PRESET.med - PRESET.low)
     : h <= PRESET.high ? 1 + (h - PRESET.med) / (PRESET.high - PRESET.med)
     : 2 + (h - PRESET.high) / (100 - PRESET.high);
-  // Stance targets in levels. Cheetah: nose 0.25, tail 1.5. Axle lift: nose 1.5, tail at the preset.
   const STANCE = {
-    airout: { label: 'Air out', off: 'Air up', hold: 1500, front: -1, rear: -1 },
-    cheetah: { label: 'Cheetah stance', off: 'End stance', hold: 0, front: 0.25, rear: 1.5 },
-    lift: { label: 'Axle lift', off: 'Lower axle', hold: 0, front: 1.5, rear: null },
+    airout: { label: 'Air out', off: 'Air up', hold: 1500 },
+    cheetah: { label: 'Cheetah stance', off: 'End stance', hold: 0 },
+    lift: { label: 'Axle lift', off: 'Lower axle', hold: 0 },
   };
   const BY_MODE = { park: 'airout', stopped: 'cheetah', city: 'lift' }; // other, highway, nodata, offline: nothing
+  // Wheels, in manifold order: 0 FP, 1 RP, 2 FD, 3 RD. Front wheels are 0 and 2, rear are 1 and 3.
   const s = {
     linked: true, can: true, gear: 'P', speed: 0, mode: 'park',
     preset: 'med', stance: null, action: null, hold: 0,
-    front: 50, rear: 50, targetFront: 50, targetRear: 50, adjusting: false,
+    w: [50, 50, 50, 50], front: 50, rear: 50, targetFront: 50, targetRear: 50, adjusting: false,
+    toast: '', toastUntil: 0,
   };
   const subs = new Set();
   let now = 0, last = 0, lockUntil = 0, press = null, pending = null, slotKey = null, running = false;
+  let manualOff = [0, 0, 0, 0]; // trims from manual pills, off the preset's targets (cleared on preset or stance)
+  let pushes = [];              // manual pills being held: { el, wheels: [], dir }
 
   function mode() {
     if (!s.linked) return 'offline';
@@ -148,19 +150,26 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
     return 'stopped'; // D at a standstill
   }
 
+  function targets() {
+    const base = PRESET[s.preset];
+    let t = [base, base, base, base];
+    if (s.stance === 'airout') t = [0, 0, 0, 0];
+    else if (s.stance === 'cheetah') { const f = hOfLevel(0.25), r = hOfLevel(1.5); t = [f, r, f, r]; }
+    else if (s.stance === 'lift') { const f = Math.max(base, hOfLevel(1.5)); t = [f, base, f, base]; }
+    return t.map((v, i) => Math.max(0, Math.min(100, v + manualOff[i])));
+  }
+
   function refresh() {
+    if (s.gear !== 'P') manualOff = [0, 0, 0, 0]; // manual trims belong to the parked car
     s.mode = mode();
-    // A stance ends by itself where it stops being safe.
+    // A stance ends by itself where it stops being safe or stops making sense.
     if (s.stance !== 'airout' && s.stance && s.gear !== 'D') s.stance = null; // R or N: nothing, stance ends
     if (s.stance === 'airout' && s.gear !== 'P' && s.linked && s.can) s.stance = null;
     // Cheetah stays on from a standstill until 5 mph, then the car returns to its chosen preset.
     if (s.stance === 'cheetah' && (s.gear !== 'D' || s.speed >= cfg.cheetahEnd)) s.stance = null;
     if (s.stance === 'lift' && (s.mode === 'highway' || s.gear !== 'D')) s.stance = null;
-    const baseLvl = LVL[s.preset], st = STANCE[s.stance];
-    let tl = baseLvl, rl = baseLvl;
-    if (st) { tl = st.front; rl = st.rear === null ? baseLvl : st.rear; }
-    if (s.stance === 'lift') tl = Math.max(baseLvl, st.front); // never lower the nose
-    s.targetFront = hOfLevel(tl); s.targetRear = hOfLevel(rl);
+    const t = targets();
+    s.targetFront = (t[0] + t[2]) / 2; s.targetRear = (t[1] + t[3]) / 2;
     // An engaged stance owns the slot until it ends, so there is always an off switch.
     const id = s.linked ? s.stance || BY_MODE[s.mode] || null : null, on = !!s.stance;
     const key = id && id + ':' + on;
@@ -170,7 +179,13 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
     s.action = id && { id, on, label: on ? STANCE[id].off : STANCE[id].label, hold: on ? 0 : STANCE[id].hold };
   }
 
-  function toggle() { s.stance = s.action.on ? null : s.action.id; refresh(); }
+  function toast(text) { s.toast = text; s.toastUntil = now + 2500; }
+
+  function toggle() {
+    s.stance = s.action.on ? null : s.action.id;
+    manualOff = [0, 0, 0, 0]; // a stance sets absolute heights
+    refresh();
+  }
 
   function step(ms) {
     now += ms;
@@ -179,11 +194,17 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
       s.hold = Math.min(1, (now - press) / s.action.hold);
       if (s.hold === 1) { press = null; s.hold = 0; toggle(); }
     }
-    for (const [k, t] of [['front', s.targetFront], ['rear', s.targetRear]]) {
-      const d = t - s[k], m = (d > 0 ? 9 : 14) * ms / 1000;
-      s[k] += Math.abs(d) <= m ? d : Math.sign(d) * m;
+    for (const p of pushes)
+      for (const i of p.wheels) // hold a manual pill: its height target moves at 24 % per second
+        manualOff[i] = Math.max(-100, Math.min(100, manualOff[i] + p.dir * 24 * ms / 1000));
+    const t = targets();
+    for (let i = 0; i < 4; i++) {
+      const d = t[i] - s.w[i], m = (d > 0 ? 9 : 14) * ms / 1000;
+      s.w[i] += Math.abs(d) <= m ? d : Math.sign(d) * m;
     }
+    s.front = (s.w[0] + s.w[2]) / 2; s.rear = (s.w[1] + s.w[3]) / 2;
     s.adjusting = Math.abs(s.targetFront - s.front) > 0.3 || Math.abs(s.targetRear - s.rear) > 0.3;
+    if (s.toast && now > s.toastUntil) s.toast = '';
   }
 
   function emit() { subs.forEach((f) => f(s)); }
@@ -192,11 +213,52 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
     Object.assign(s, patch);
     if (patch.gear === 'P') s.speed = 0;
     if (s.gear === 'P' && s.speed > 0) s.gear = 'D';
+    if (patch.gear && patch.gear !== 'P') manualOff = [0, 0, 0, 0];
     refresh(); emit();
   }
 
+  // Tap a height key to load its preset. Press and HOLD (400 ms) while parked to save the current
+  // sensor heights to that preset (refused while a stance is on, or when disconnected).
+  function loadPreset(id) { manualOff = [0, 0, 0, 0]; set({ preset: id, stance: null }); }
+  function savePreset(id) {
+    if (s.mode !== 'park' || !s.linked || s.stance) return;
+    const v = Math.round((s.w[0] + s.w[1] + s.w[2] + s.w[3]) / 4);
+    PRESET[id] = Math.max(1, Math.min(95, v));
+    s.preset = id;
+    toast('Saved ' + ({ low: 'Low', med: 'Medium', high: 'High' })[id]);
+    refresh();
+  }
   function bindPreset(el, id) {
-    el.addEventListener('click', () => { if (s.linked) set({ preset: id, stance: null }); });
+    let downAt = 0, isDown = false;
+    el.addEventListener('pointerdown', (e) => {
+      if (!s.linked || el.disabled) return;
+      isDown = true; downAt = performance.now(); el.classList.add('is-down');
+    });
+    const end = (e) => {
+      if (!isDown) return;
+      isDown = false; el.classList.remove('is-down');
+      const r = el.getBoundingClientRect();
+      const inside = !e || (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom);
+      if (!inside || !s.linked) return;
+      if (performance.now() - downAt >= cfg.longPressMs) savePreset(id); else loadPreset(id);
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', () => { isDown = false; el.classList.remove('is-down'); });
+  }
+
+  // Manual pill: hold an up/down half to move the wheels it covers while held.
+  function bindManual(el, wheels, dir) {
+    const stop = () => { pushes = pushes.filter((p) => p.el !== el); el.classList.remove('is-down'); };
+    el.addEventListener('pointerdown', (e) => {
+      if (!s.linked) return;
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      pushes = pushes.filter((p) => p.el !== el);
+      pushes.push({ el, wheels, dir });
+      el.classList.add('is-down');
+    });
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointercancel', stop);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
   function bindAction(el) {
@@ -224,7 +286,7 @@ window.ASSETS={"fontCss": "@font-face{font-family:'Barlow Condensed';font-weight
 
   window.LAYOUTS = window.LAYOUTS || {};
   window.SIM = {
-    s, cfg, PRESET, STANCE, step, emit, set, bindPreset, bindAction, hOfLevel, levelOf,
+    s, cfg, PRESET, STANCE, step, emit, set, bindPreset, bindAction, bindManual, savePreset, hOfLevel, levelOf,
     on(f) { subs.add(f); return () => subs.delete(f); },
     start() { if (!running) { running = true; requestAnimationFrame(frame); } },
   };
@@ -275,6 +337,10 @@ LAYOUTS.c = (() => {
   // reaches right across the link, so the corners of a split are square.
   const needle = (cls, letter, path, x) =>
     `<svg class="c-needle ${cls}" width="33" height="24" viewBox="0 0 33 24"><path d="${path}"/><text x="${x}" y="19">${letter}</text></svg>`;
+  // Manual pills: [id, label, wheels]. Wheel order FP, RP, FD, RD (front = 0, 2; rear = 1, 3).
+  const PILLS = [['fd', 'FD', [2]], ['fa', 'Front axle', [0, 2]], ['fp', 'FP', [0]], ['rd', 'RD', [3]], ['ra', 'Rear axle', [1, 3]], ['rp', 'RP', [1]]];
+  const pillsHtml = PILLS.map(([id, name, w], i) =>
+    `<div class="c-pill c-p${i + 1}" data-id="${id}" data-w="${w.join(',')}"><button class="up">\u25B2</button><div class="lab">${name}</div><button class="dn">\u25BC</button></div>`).join('');
   // Settings glyph (LV_SYMBOL_SETTINGS on the panel).
   const GEAR = '<svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>';
 
@@ -336,9 +402,36 @@ LAYOUTS.c = (() => {
 .lay-c .c-fill span{position:absolute;left:0;top:0;width:234px;height:98px;display:flex;align-items:center;justify-content:center;white-space:pre;text-align:center}
 .lay-c.land .c-fill span{width:166px;height:242px}
 
-.lay-c .c-set{left:260px;top:364px;width:48px;height:104px;background:#1B1E20;border:3px solid #737C81}
-.lay-c.land .c-set{left:300px;top:264px;width:172px;height:48px}
-.lay-c .c-set:active{background:#ECE9DF;border-color:#ECE9DF;color:#000}
+/* Park tools: Manual and Settings, shown in Park only. Landscape: two 82x48 buttons under Air out.
+   Portrait: two 48x48 buttons stacked in the right column. */
+.lay-c .c-tool{background:#1B1E20;border:3px solid #737C81;font:400 16px/18px B612,sans-serif}
+.lay-c .c-man{left:260px;top:364px;width:48px;height:48px}
+.lay-c .c-set{left:260px;top:420px;width:48px;height:48px}
+.lay-c.land .c-man{left:300px;top:264px;width:82px;height:48px}
+.lay-c.land .c-set{left:390px;top:264px;width:82px;height:48px}
+.lay-c .c-set svg{width:22px;height:22px}
+.lay-c .c-tool:active{background:#ECE9DF;border-color:#ECE9DF;color:#000}
+
+/* Manual screen: upstream-style pills, hold an arrow to move that corner / axle. */
+.lay-c .c-layer{position:absolute;left:0;top:0;width:100%;height:100%;background:#1B1E20;z-index:5;display:none}
+.lay-c .c-layer.on{display:block}
+.lay-c .c-back{left:10px;top:8px;width:92px;height:44px;background:#2A2F32;border:2px solid #737C81;font:400 18px/20px B612,sans-serif;z-index:2}
+.lay-c .c-mtitle{position:absolute;left:0;right:0;top:14px;text-align:center;font:700 22px/26px B612,sans-serif;color:#ECE9DF}
+.lay-c .c-pill{position:absolute;width:92px;height:150px;background:#2A2F32;border:2px solid #394044;border-radius:6px;overflow:hidden}
+.lay-c.land .c-pill{width:140px;height:110px}
+.lay-c .c-pill button{position:absolute;left:0;width:100%;height:44%;background:transparent;color:#ECE9DF;font:700 22px/1 B612,sans-serif;border-radius:0}
+.lay-c .c-pill .up{top:0}
+.lay-c .c-pill .dn{bottom:0}
+.lay-c .c-pill button.is-down{background:#35D0E6;color:#0B0D0E}
+.lay-c .c-pill .lab{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);padding:3px 0;text-align:center;font:400 14px/17px B612,sans-serif;background:#1B1E20;border-top:1px solid #394044;border-bottom:1px solid #394044;pointer-events:none;white-space:nowrap}
+.lay-c.land .c-pill .lab{font-size:15px}
+.lay-c .c-p1{left:12px;top:70px}.lay-c .c-p2{left:114px;top:70px}.lay-c .c-p3{left:216px;top:70px}
+.lay-c .c-p4{left:12px;top:236px}.lay-c .c-p5{left:114px;top:236px}.lay-c .c-p6{left:216px;top:236px}
+.lay-c.land .c-p1{left:16px;top:62px}.lay-c.land .c-p2{left:170px;top:62px}.lay-c.land .c-p3{left:324px;top:62px}
+.lay-c.land .c-p4{left:16px;top:186px}.lay-c.land .c-p5{left:170px;top:186px}.lay-c.land .c-p6{left:324px;top:186px}
+.lay-c .c-settitle{position:absolute;left:0;right:0;top:120px;text-align:center;font:700 36px/42px B612,sans-serif}
+.lay-c .c-setnote{position:absolute;left:0;right:0;top:176px;text-align:center;font:400 17px/24px B612,sans-serif;color:#9AA3A9}
+.lay-c .c-toast{position:absolute;left:50%;top:10px;transform:translateX(-50%);padding:6px 14px;border-radius:6px;background:#35D0E6;color:#0B0D0E;font:700 16px/20px B612,sans-serif;white-space:nowrap;z-index:9;pointer-events:none;display:none}
 
 .lay-c .c-msg{position:absolute;left:12px;top:364px;width:296px;height:104px;display:flex;align-items:center;justify-content:center;text-align:center;font:400 18px/24px B612,sans-serif}
 .lay-c.land .c-msg{left:300px;top:8px;width:172px;height:304px}
@@ -354,12 +447,29 @@ LAYOUTS.c = (() => {
 <div class="c-scale"><i class="c-line"></i><i class="c-mark end"></i><i class="c-mark"></i><i class="c-mark"></i><i class="c-mark end"></i><i class="c-tick f"></i><i class="c-tick r"></i><i class="c-riser"></i>${
   needle('f', 'F', 'M0 0H18L24 9H33V15H24L18 24H0Z', 9.5)}${needle('r', 'R', 'M33 0H15L9 9H0V15H9L15 24H33Z', 23.5)}</div>
 <button class="c-act"><span class="c-lbl"></span><span class="c-sub">No speed data</span><span class="c-fill"><span></span></span></button>
-<button class="c-set" aria-label="Settings">${GEAR}</button>
+<button class="c-tool c-man">Manual</button>
+<button class="c-tool c-set" aria-label="Settings">${GEAR}</button>
 <div class="c-msg"></div>
+<div class="c-layer c-manual"><button class="c-back">\u2190 Back</button><div class="c-mtitle">Manual</div>${pillsHtml}</div>
+<div class="c-layer c-settings"><button class="c-back">\u2190 Back</button><div class="c-settitle">Settings</div><div class="c-setnote">Legacy settings screen on the device</div></div>
+<div class="c-toast"></div>
 </div>`;
       const $ = (q) => root.querySelector(q);
       const scr = $('.c-scr'), act = $('.c-act'), lbl = $('.c-lbl'), sub = $('.c-sub'), fill = $('.c-fill');
       const fillLbl = $('.c-fill span'), set = $('.c-set'), msg = $('.c-msg');
+      const manBtn = $('.c-man'), manualLayer = $('.c-manual'), settingsLayer = $('.c-settings'), toastEl = $('.c-toast');
+      const pillEls = [...root.querySelectorAll('.c-pill')];
+      const pillLab = pillEls.map((p) => p.querySelector('.lab'));
+      let view = 'drive';
+      pillEls.forEach((p, i) => {
+        const wheels = p.dataset.w.split(',').map(Number);
+        SIM.bindManual(p.querySelector('.up'), wheels, +1);
+        SIM.bindManual(p.querySelector('.dn'), wheels, -1);
+        if (!pillLab[i].textContent) pillLab[i].textContent = PILLS[i][1];
+      });
+      manBtn.addEventListener('click', () => { view = 'manual'; SIM.emit(); });
+      set.addEventListener('click', () => { view = 'settings'; SIM.emit(); });
+      root.querySelectorAll('.c-back').forEach((b) => b.addEventListener('click', () => { view = 'drive'; SIM.emit(); }));
       const marks = root.querySelectorAll('.c-mark'), riser = $('.c-riser');
       const tickF = $('.c-tick.f'), tickR = $('.c-tick.r'), barF = $('.c-needle.f'), barR = $('.c-needle.r');
       const keys = { low: $('.c-low'), med: $('.c-med'), high: $('.c-high') };
@@ -405,8 +515,21 @@ LAYOUTS.c = (() => {
           top(tickF, yOf(SIM.levelOf(s.targetFront), pts) - 2);
           top(tickR, yOf(SIM.levelOf(s.targetRear), pts) - 2);
 
+          if (s.mode !== 'park' && view !== 'drive') view = 'drive'; // the tools only exist in Park
+          const showTools = s.mode === 'park' && !off && view === 'drive';
+          show(manBtn, showTools);
+          show(set, showTools);
+          put(manualLayer, '.on', view === 'manual');
+          put(settingsLayer, '.on', view === 'settings');
+          put(toastEl, 'text', s.toast || '');
+          put(toastEl, 'display', s.toast ? 'block' : 'none');
+          pillEls.forEach((p, i) => {
+            const ws = p.dataset.w.split(',').map(Number);
+            const v = ws.reduce((a, k) => a + s.w[k], 0) / ws.length;
+            put(pillLab[i], 'text', PILLS[i][1] + ' ' + Math.round(v) + '%');
+          });
+
           show(act, !!a);
-          show(set, s.mode === 'park');
           if (a) {
             const t = s.hold > 0 ? 'Hold to air out' : a.label;
             const text = land && t.length > 8 ? wrap(t) : t;

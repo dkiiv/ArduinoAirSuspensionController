@@ -150,8 +150,8 @@ static void settingsEventCb(lv_event_t *e)
 void ScrDrive::keyLongPressed(int profileIndex)
 {
     suppressClickUntil = millis() + 400u; // the release after a hold must not also load the preset
-    if (mode_ != drive::Mode::Park || !linked_)
-        return; // saving a preset is a Park-only action
+    if (mode_ != drive::Mode::Park || !linked_ || slot_.stance != drive::Stance::None)
+        return; // Park only, and never while a stance (Air out included) is setting the heights
     SaveCurrentPressuresToProfilePacket save(profileIndex);
     sendRestPacket(&save);
     PresetPacket refresh(profileIndex, 0, 0, 0, 0); // read the saved values back for the scale
