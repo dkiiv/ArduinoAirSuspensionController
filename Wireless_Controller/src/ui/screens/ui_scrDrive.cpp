@@ -419,6 +419,9 @@ void ScrDrive::render()
 {
     const bool off = !linked_;
     const bool park = (mode_ == drive::Mode::Park);
+    // Manual and Settings are not speed-dependent: keep them in Park and when speed data is lost
+    // (NoData); hidden while offline or while moving with valid data.
+    const bool showParkTools = !off && (mode_ == drive::Mode::Park || mode_ == drive::Mode::NoData);
 
     // --- height keys ---
     for (int i = 0; i < 3; i++)
@@ -525,14 +528,12 @@ void ScrDrive::render()
     disp(msg, note[0] != '\0');
     if (note[0])
     {
-        // Centre it in the action column's area.
+        // Centre it in the action column's area; keep it clear of the tools column in portrait.
         const int mh = lv_obj_get_height(msg);
-        const int colH = (land_ ? actH_ : actH_);
-        lv_obj_set_y(msg, actY_ + (colH - mh) / 2);
+        lv_obj_set_width(msg, (showParkTools && !land_) ? (actW_ - 78) : actW_);
+        lv_obj_set_y(msg, actY_ + (actH_ - mh) / 2);
     }
 
-    // --- Manual and Settings: Park only (never while disconnected) ---
-    const bool showParkTools = park && !off;
     disp(setBtn, showParkTools);
     disp(manualBtn, showParkTools);
 }

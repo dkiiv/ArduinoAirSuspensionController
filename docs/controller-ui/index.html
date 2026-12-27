@@ -446,6 +446,7 @@ LAYOUTS.c = (() => {
 
 .lay-c .c-msg{position:absolute;left:12px;top:364px;width:296px;height:104px;display:flex;align-items:center;justify-content:center;text-align:center;font:500 17px/24px Montserrat,sans-serif;color:#A0A6AC}
 .lay-c.land .c-msg{left:300px;top:8px;width:172px;height:304px}
+.lay-c .tools .c-msg{width:218px} /* keep the message off the Park tools column */
 @media (prefers-reduced-motion: reduce){.lay-c *{transition:none!important;animation:none!important}}
 `;
 
@@ -527,7 +528,10 @@ LAYOUTS.c = (() => {
           top(tickR, yOf(SIM.levelOf(s.targetRear), pts) - 2);
 
           if (s.mode !== 'park' && view !== 'drive') view = 'drive'; // the tools only exist in Park
-          const showTools = s.mode === 'park' && !off && view === 'drive';
+          // Manual and Settings are not speed-dependent: show them in Park and when speed data is lost;
+          // hidden while offline or while moving with valid data.
+          const showTools = !off && view === 'drive' && (s.mode === 'park' || s.mode === 'nodata');
+          put(scr, '.tools', showTools);
           show(manBtn, showTools);
           show(set, showTools);
           put(manualLayer, '.on', view === 'manual');
