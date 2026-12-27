@@ -16,7 +16,6 @@
 
 LV_FONT_DECLARE(font_mont_30) // Montserrat SemiBold: keys, action label
 LV_FONT_DECLARE(font_mont_20) // Montserrat SemiBold: needle letters
-LV_FONT_DECLARE(font_mont_18) // Montserrat Medium: messages
 LV_FONT_DECLARE(font_mont_16) // Montserrat Medium: secondary
 
 ScrDrive scrDrive;
@@ -269,7 +268,7 @@ void ScrDrive::build()
     actLbl = label(act, &font_mont_30, C_TEXT);
     lv_obj_center(actLbl);
 
-    msg = label(root, &font_mont_18, C_DIM);
+    msg = label(root, &font_mont_20, C_DIM); // 20 px: legible on the 3.5 in in-car panel
     lv_obj_set_width(msg, actW_);
     lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
     lv_obj_set_pos(msg, actX_, actY_ + actH_ / 2 - 30);
@@ -528,10 +527,13 @@ void ScrDrive::render()
     disp(msg, note[0] != '\0');
     if (note[0])
     {
-        // Centre it in the action column's area; keep it clear of the tools column in portrait.
-        const int mh = lv_obj_get_height(msg);
+        // Centre it in the action area the button would occupy. With the Park tools visible that is
+        // the 75 % area (landscape 172x228, portrait 218x104), so it never sits under the tools.
         lv_obj_set_width(msg, (showParkTools && !land_) ? (actW_ - 78) : actW_);
-        lv_obj_set_y(msg, actY_ + (actH_ - mh) / 2);
+        lv_obj_update_layout(msg);
+        const int areaH = (showParkTools && land_) ? actHPark_ : actH_;
+        const int mh = lv_obj_get_height(msg);
+        lv_obj_set_y(msg, actY_ + (areaH - mh) / 2);
     }
 
     disp(setBtn, showParkTools);

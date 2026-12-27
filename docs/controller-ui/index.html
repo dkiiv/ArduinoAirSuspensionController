@@ -444,9 +444,12 @@ LAYOUTS.c = (() => {
 .lay-c .c-setnote{position:absolute;left:0;right:0;top:176px;text-align:center;font:500 16px/24px Montserrat,sans-serif;color:#A0A6AC}
 .lay-c .c-toast{position:absolute;left:50%;top:10px;transform:translateX(-50%);padding:7px 16px;border-radius:999px;background:#F2F4F6;color:#0C0E10;font:600 15px/20px Montserrat,sans-serif;white-space:nowrap;z-index:9;pointer-events:none;display:none}
 
-.lay-c .c-msg{position:absolute;left:12px;top:364px;width:296px;height:104px;display:flex;align-items:center;justify-content:center;text-align:center;font:500 17px/24px Montserrat,sans-serif;color:#A0A6AC}
+/* Empty-slot message: centred in the action area the button would occupy. With the Park tools
+   visible that is the 75 % area (172x228 landscape, 218x104 portrait), so it never sits under them. */
+.lay-c .c-msg{position:absolute;left:12px;top:364px;width:296px;height:104px;display:flex;align-items:center;justify-content:center;text-align:center;font:500 20px/26px Montserrat,sans-serif;color:#A0A6AC;pointer-events:none}
 .lay-c.land .c-msg{left:300px;top:8px;width:172px;height:304px}
-.lay-c .tools .c-msg{width:218px} /* keep the message off the Park tools column */
+.lay-c .tools .c-msg{width:218px}
+.lay-c.land .tools .c-msg{width:172px;height:228px}
 @media (prefers-reduced-motion: reduce){.lay-c *{transition:none!important;animation:none!important}}
 `;
 
