@@ -452,7 +452,9 @@
 #define LV_FONT_FMT_TXT_LARGE 0
 
 /*Enables/disables support for compressed fonts.*/
-#define LV_USE_FONT_COMPRESSED 0
+/*Required: src/ui/fonts/font_mont_*.c are generated compressed (bitmap_format = 1). With this 0,
+  lv_font_get_bitmap_fmt_txt() returns NULL for every glyph and the drive/manual screen text is blank. */
+#define LV_USE_FONT_COMPRESSED 1
 
 /*Enable drawing placeholders when glyph dsc is not found*/
 #define LV_USE_FONT_PLACEHOLDER 0
