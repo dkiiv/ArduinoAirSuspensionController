@@ -341,8 +341,8 @@ LAYOUTS.c = (() => {
   const PILLS = [['fd', 'FD', [2]], ['fa', 'Front axle', [0, 2]], ['fp', 'FP', [0]], ['rd', 'RD', [3]], ['ra', 'Rear axle', [1, 3]], ['rp', 'RP', [1]]];
   const pillsHtml = PILLS.map(([id, name, w], i) =>
     `<div class="c-pill c-p${i + 1}" data-id="${id}" data-w="${w.join(',')}"><button class="up">\u25B2</button><div class="lab">${name}</div><button class="dn">\u25BC</button></div>`).join('');
-  // Manual control glyph: a car with up/down chevrons ("raise or lower the car"). Icon only; no words.
-  const CAR = '<svg viewBox="0 0 79 50" aria-hidden="true"><g fill="#ECE9DF"><path d="M2 32 L4 25 C5 22 8 21 12 20 L19 19 L24 12 C26 9 28 8 31 8 L38 8 C41 8 44 10 46 13 L50 19 L56 22 C60 23 61 26 61 29 L61 32 Z"/><circle cx="14" cy="33" r="6.5"/><circle cx="48" cy="33" r="6.5"/></g><g fill="#1B1E20"><circle cx="14" cy="33" r="2.6"/><circle cx="48" cy="33" r="2.6"/></g><g fill="none" stroke="#ECE9DF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M68 24 L73 17 L78 24"/><path d="M68 36 L73 43 L78 36"/></g></svg>';
+  // Manual control glyph: two stacked chevrons, up over down ("raise or lower"). Icon only; no words.
+  const CHEV = '<svg viewBox="0 0 40 40" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16 L20 4 L34 16"/><path d="M6 24 L20 36 L34 24"/></g></svg>';
   // Settings glyph (LV_SYMBOL_SETTINGS on the panel).
   const GEAR = '<svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>';
 
@@ -412,8 +412,9 @@ LAYOUTS.c = (() => {
 .lay-c .c-set{left:234px;top:416px;width:74px;height:52px}
 .lay-c.land .c-man{left:300px;top:236px;width:86px;height:76px}
 .lay-c.land .c-set{left:386px;top:236px;width:86px;height:76px}
-.lay-c .c-man svg{width:46px;height:30px}
-.lay-c.land .c-man svg{width:56px;height:36px}
+.lay-c .c-man{color:#ECE9DF}
+.lay-c .c-man svg{width:30px;height:30px}
+.lay-c.land .c-man svg{width:38px;height:38px}
 .lay-c .c-set svg{width:24px;height:24px}
 .lay-c.land .c-set svg{width:28px;height:28px}
 .lay-c .c-tool:active{background:#ECE9DF;border-color:#ECE9DF;color:#000}
@@ -453,7 +454,7 @@ LAYOUTS.c = (() => {
 <div class="c-scale"><i class="c-line"></i><i class="c-mark end"></i><i class="c-mark"></i><i class="c-mark"></i><i class="c-mark end"></i><i class="c-tick f"></i><i class="c-tick r"></i><i class="c-riser"></i>${
   needle('f', 'F', 'M0 0H18L24 9H33V15H24L18 24H0Z', 9.5)}${needle('r', 'R', 'M33 0H15L9 9H0V15H9L15 24H33Z', 23.5)}</div>
 <button class="c-act"><span class="c-lbl"></span><span class="c-sub">No speed data</span><span class="c-fill"><span></span></span></button>
-<button class="c-tool c-man" aria-label="Manual control">${CAR}</button>
+<button class="c-tool c-man" aria-label="Manual control">${CHEV}</button>
 <button class="c-tool c-set" aria-label="Settings">${GEAR}</button>
 <div class="c-msg"></div>
 <div class="c-layer c-manual"><button class="c-back">\u2190 Back</button><div class="c-mtitle">Manual</div>${pillsHtml}</div>

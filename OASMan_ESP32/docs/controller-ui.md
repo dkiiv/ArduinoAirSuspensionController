@@ -29,8 +29,8 @@ a stance. Cyan ticks show each end's target. A green riser joins the needles, am
 **Park tools (icons only, no words):** in Park only, the action area splits 75 % / 12.5 % / 12.5 %.
 Landscape (right column 172 x 304): Air out is 172 x 228 and two 86 x 76 buttons sit under it.
 Portrait (bottom band 296 x 104): Air out is 218 x 104 and two 74 x 52 buttons are stacked beside it.
-- **Manual** shows a car with up/down chevrons (body, cabin and wheels are LVGL rounded rectangles and
-  circles; the chevrons are LV_SYMBOL_UP / LV_SYMBOL_DOWN) and opens the upstream manual-control screen
+- **Manual** shows two stacked chevrons (LV_SYMBOL_UP over LV_SYMBOL_DOWN: raise or lower) and opens
+  the upstream manual-control screen
   full screen, with a Back button top-left: the six hold-to-move pills (front driver, front axle,
   front passenger / rear driver, rear axle, rear passenger) that drive the valves directly through the
   valve-control characteristic, exactly as the old Home tab did. Like upstream it works whenever the

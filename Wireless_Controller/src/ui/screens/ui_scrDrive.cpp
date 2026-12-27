@@ -273,42 +273,23 @@ void ScrDrive::build()
     lv_obj_add_flag(msg, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(msg, LV_OBJ_FLAG_CLICKABLE);
 
-    // Park-only: Manual (icon only: a car with up/down chevrons = "raise or lower the car") and
-    // Settings (gear), sharing 25 % of the action area under / beside Air out.
+    // Park-only: Manual (icon only: two stacked chevrons, raise or lower) and Settings (gear),
+    // sharing 25 % of the action area under / beside Air out.
     manualBtn = box(root, manX_, manY_, manW_, manH_, C_BG, 0x737C81, 3, 6);
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(manualBtn, manualEventCb, LV_EVENT_CLICKED, NULL);
     {
-        // Built from primitives so it needs no bitmap: body, cabin, two wheels, two chevrons.
-        const int ox = land_ ? 12 : 11, oy = land_ ? 17 : 8;
-        auto shape = [&](int x, int y, int w, int h, int r) {
-            lv_obj_t *o = box(manualBtn, ox + x, oy + y, w, h, C_TEXT, C_TEXT, 0, r);
-            lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-        };
-        if (land_)
-        {
-            shape(0, 17, 44, 12, 5);
-            shape(9, 9, 23, 11, 5);
-            shape(8, 26, 10, 10, LV_RADIUS_CIRCLE);
-            shape(30, 26, 10, 10, LV_RADIUS_CIRCLE);
-        }
-        else
-        {
-            shape(0, 14, 36, 10, 4);
-            shape(7, 7, 19, 9, 4);
-            shape(6, 21, 9, 9, LV_RADIUS_CIRCLE);
-            shape(24, 21, 9, 9, LV_RADIUS_CIRCLE);
-        }
         lv_obj_t *up = lv_label_create(manualBtn);
         lv_obj_t *dn = lv_label_create(manualBtn);
-        lv_obj_set_style_text_font(up, land_ ? &lv_font_montserrat_18 : &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_font(dn, land_ ? &lv_font_montserrat_18 : &lv_font_montserrat_14, 0);
+        const lv_font_t *f = land_ ? &lv_font_montserrat_24 : &lv_font_montserrat_16;
+        lv_obj_set_style_text_font(up, f, 0);
+        lv_obj_set_style_text_font(dn, f, 0);
         lv_obj_set_style_text_color(up, lv_color_hex(C_TEXT), 0);
         lv_obj_set_style_text_color(dn, lv_color_hex(C_TEXT), 0);
         lv_label_set_text(up, LV_SYMBOL_UP);
         lv_label_set_text(dn, LV_SYMBOL_DOWN);
-        lv_obj_set_pos(up, ox + (land_ ? 46 : 36), oy + (land_ ? 4 : 1));
-        lv_obj_set_pos(dn, ox + (land_ ? 46 : 36), oy + (land_ ? 20 : 14));
+        lv_obj_align(up, LV_ALIGN_TOP_MID, 0, land_ ? 5 : 2);
+        lv_obj_align(dn, LV_ALIGN_BOTTOM_MID, 0, land_ ? -5 : -2);
     }
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_HIDDEN);
 
