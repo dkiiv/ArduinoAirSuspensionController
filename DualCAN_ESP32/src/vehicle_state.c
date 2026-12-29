@@ -47,7 +47,6 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
         s->value[i] = v;
         s->raw[i] = raw;
         s->at_ms[i] = now_ms;
-        s->decoded[i]++;
     }
 }
 

@@ -12,7 +12,6 @@
 
 static constexpr uint32_t AUTH_THROTTLE_MAX_FAILURES = 5;
 static constexpr uint32_t AUTH_THROTTLE_LOCKOUT_MS = 60000;
-static constexpr uint32_t AUTH_THROTTLE_WINDOW_MS = AUTH_THROTTLE_LOCKOUT_MS;
 static constexpr uint32_t AUTH_THROTTLE_UPDATEKEY_MIN_INTERVAL_MS = 1000;
 
 struct AuthThrottleEntry
@@ -40,6 +39,13 @@ public:
     void recordFailure(uint16_t handle, uint32_t now)
     {
         AuthThrottleEntry &e = perHandle_[handle];
+        // Once a per-handle lock has expired, start a fresh failure count; otherwise one
+        // additional failure would immediately re-lock the handle for another full window.
+        if (e.lockedUntil != 0 && !locked(e.lockedUntil, now))
+        {
+            e.failures = 0;
+            e.lockedUntil = 0;
+        }
         e.failures++;
         if (e.failures >= AUTH_THROTTLE_MAX_FAILURES)
             e.lockedUntil = now + AUTH_THROTTLE_LOCKOUT_MS;
@@ -90,7 +96,7 @@ private:
     }
     bool globalWindowExpired(uint32_t now) const
     {
-        return globalWindowActive_ && (uint32_t)(now - globalWindowStart_) >= AUTH_THROTTLE_WINDOW_MS;
+        return globalWindowActive_ && (uint32_t)(now - globalWindowStart_) >= AUTH_THROTTLE_LOCKOUT_MS;
     }
 
     std::map<uint16_t, AuthThrottleEntry> perHandle_;

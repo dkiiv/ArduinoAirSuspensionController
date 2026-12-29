@@ -104,6 +104,8 @@ void Compressor::pauseForVent(uint32_t ms)
     // Extend only when the remaining frozen time is shorter than the requested pause
     // (wrap-safe subtraction form, not an addition-based deadline comparison).
     const unsigned long now = millis();
+    if (this->pauseExecutionUntilTime == ULONG_MAX)
+        return; // manual disable sentinel: never replace with a finite pause
     if ((int32_t)(this->pauseExecutionUntilTime - now) < (int32_t)ms)
         this->pauseExecutionUntilTime = now + ms;
 }

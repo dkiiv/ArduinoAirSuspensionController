@@ -52,7 +52,7 @@ static struct
 
     uint16_t conn_handle;
     uint16_t svc_start, svc_end;
-    uint16_t rest_def_handle, rest_val_handle, cccd_handle;
+    uint16_t rest_val_handle, cccd_handle;
 
     bool have_peer;
     ble_addr_t peer;
@@ -71,7 +71,7 @@ static void reset_link(void)
     s.state = BB_IDLE;
     s.conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s.svc_start = s.svc_end = 0;
-    s.rest_def_handle = s.rest_val_handle = s.cccd_handle = 0;
+    s.rest_val_handle = s.cccd_handle = 0;
     s.have_peer = false;
     s.write_busy = false;
     s.retry_at_ms = now_ms() + 2000;
@@ -301,11 +301,11 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg)
                 start_connect(); // scanning is fully aborted on success: connect now
             else
             {
-                // Cancel failed: do not leave a stale retry_at_ms, or the next
-                // tick would immediately rescan and lose the recorded peer.
-                // Keep have_peer so a DISC_COMPLETE can still connect; the
-                // deferred retry is the fallback if no DISC_COMPLETE lands.
-                ESP_LOGW(TAG, "ble_gap_disc_cancel failed: deferring rescan");
+                // Cancel failed: NimBLE resets its master state without emitting
+                // DISC_COMPLETE, so the recorded peer cannot be connected from this scan.
+                // Drop it and let the deferred rescan find the manifold again.
+                ESP_LOGW(TAG, "ble_gap_disc_cancel failed: abandoning peer and deferring rescan");
+                s.have_peer = false;
                 s.state = BB_IDLE;
                 s.retry_at_ms = now_ms() + 2000;
             }
@@ -386,7 +386,6 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
             abort_link(BLE_ERR_REM_USER_CONN_TERM);
             return 0;
         }
-        s.rest_def_handle = chr->def_handle;
         s.rest_val_handle = chr->val_handle;
     }
     else if (error->status == BLE_HS_EDONE)
@@ -535,7 +534,7 @@ static void start_disc_svc(void)
     s.state = BB_DISC_SVC;
     s.state_since_ms = now_ms();
     s.svc_start = s.svc_end = 0;
-    s.rest_def_handle = s.rest_val_handle = s.cccd_handle = 0;
+    s.rest_val_handle = s.cccd_handle = 0;
     int rc = ble_gattc_disc_svc_by_uuid(s.conn_handle, &OASMAN_SVC_UUID.u, svc_cb, NULL);
     if (rc != 0)
     {

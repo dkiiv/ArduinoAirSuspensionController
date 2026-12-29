@@ -101,12 +101,6 @@ static uint8_t gear_code_from_text(const char *text)
     }
 }
 
-static void set_def_min_max(signal_def_t *d, double mn, double mx)
-{
-    d->min_phys = mn;
-    d->max_phys = mx;
-}
-
 static bool parse_gear_map(const char *val, car_profile_t *p)
 {
     char buf[128];
@@ -401,17 +395,18 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         {
             // Small negative values (standstill noise / reverse) are clamped to 0 in vehicle_state.c;
             // upper bound from the DBC range when sane.
-            set_def_min_max(d, -2.0, (fs->dbc_max > 10.0 && fs->dbc_max < 1000.0) ? fs->dbc_max : 300.0);
+            d->min_phys = -2.0;
+            d->max_phys = (fs->dbc_max > 10.0 && fs->dbc_max < 1000.0) ? fs->dbc_max : 300.0;
         }
         else if (s == CP_STEER)
         {
-            set_def_min_max(d, fs->dbc_min < fs->dbc_max ? fs->dbc_min : -820.0,
-                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 820.0);
+            d->min_phys = fs->dbc_min < fs->dbc_max ? fs->dbc_min : -820.0;
+            d->max_phys = fs->dbc_min < fs->dbc_max ? fs->dbc_max : 820.0;
         }
         else
         {
-            set_def_min_max(d, fs->dbc_min < fs->dbc_max ? fs->dbc_min : 0.0,
-                            fs->dbc_min < fs->dbc_max ? fs->dbc_max : 0.0); // [0|0] = no range check
+            d->min_phys = fs->dbc_min < fs->dbc_max ? fs->dbc_min : 0.0;
+            d->max_phys = fs->dbc_min < fs->dbc_max ? fs->dbc_max : 0.0; // [0|0] = no range check
         }
     }
 

@@ -30,6 +30,19 @@ static void hhUnlock()
         xSemaphoreGive(s_hhMutex);
 }
 
+// Visit each non-null wheel in corner order (0..HH_CORNERS-1). All cancel fan-outs
+// below go through this so null-wheel skipping and ordering stay identical.
+template <typename Fn>
+static void hhForEachWheel(Fn &&fn)
+{
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        Wheel *w = getWheel(i);
+        if (w)
+            fn(w);
+    }
+}
+
 static const char *hhWheelName(int i)
 {
     static const char *names[HH_CORNERS] = {"FRONT_PASSENGER", "REAR_PASSENGER", "FRONT_DRIVER", "REAR_DRIVER"};
@@ -79,45 +92,27 @@ void heightHoldSetup()
 
 void heightHoldCancelAutoGoals(bool keepProtective, bool keepAirUpOnly, bool keepRiseOnStart)
 {
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        Wheel *w = getWheel(i);
-        if (w)
-            w->cancelAutoGoalIfActive(keepProtective, keepAirUpOnly, keepRiseOnStart);
-    }
+    hhForEachWheel([&](Wheel *w) { w->cancelAutoGoalIfActive(keepProtective, keepAirUpOnly, keepRiseOnStart); });
 }
 
 void heightHoldCancelHeightHoldGoals()
 {
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        Wheel *w = getWheel(i);
-        if (w)
-            w->cancelHeightHoldGoals();
-    }
+    hhForEachWheel([](Wheel *w) { w->cancelHeightHoldGoals(); });
 }
 
 void heightHoldCancelAllGoals()
 {
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        Wheel *w = getWheel(i);
-        if (w)
-            w->cancelAllGoals();
-    }
+    hhForEachWheel([](Wheel *w) { w->cancelAllGoals(); });
 }
 
 void heightHoldOnDriveStateChange(bool nowDriving)
 {
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        Wheel *w = getWheel(i);
-        if (!w)
-            continue;
-        w->cancelAutoGoalIfActive(true); // cancels HeightHold/Maintain/Sensorless/Rise; keeps Protective
-        if (nowDriving)
-            w->cancelTwistAdjustedGoalIfActive();
-    }
+    hhForEachWheel([&](Wheel *w)
+                   {
+                       w->cancelAutoGoalIfActive(true); // cancels HeightHold/Maintain/Sensorless/Rise; keeps Protective
+                       if (nowDriving)
+                           w->cancelTwistAdjustedGoalIfActive();
+                   });
 }
 
 bool heightHoldAdjustPresetGoals(int goals[4])
@@ -190,13 +185,9 @@ void heightHoldLoop()
     // Legacy automatic features: cancel their in-flight goal when the feature is switched off or
     // safety mode is enabled.
     if (!getmaintainPressure() || getsafetyMode())
-        for (int i = 0; i < HH_CORNERS; i++)
-            if (getWheel(i))
-                getWheel(i)->cancelMaintainGoal();
+        hhForEachWheel([](Wheel *w) { w->cancelMaintainGoal(); });
     if (!getsensorlessLeveling() || getsafetyMode())
-        for (int i = 0; i < HH_CORNERS; i++)
-            if (getWheel(i))
-                getWheel(i)->cancelSensorlessGoal();
+        hhForEachWheel([](Wheel *w) { w->cancelSensorlessGoal(); });
     if (getsafetyMode())
         heightHoldCancelAutoGoals(false); // safety mode: no automatic actuation at all
 

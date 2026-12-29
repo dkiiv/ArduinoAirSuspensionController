@@ -20,7 +20,6 @@ typedef struct
     twai_handle_t handle;
     gpio_num_t stb_pin;
     uint32_t rx_frames;
-    uint32_t tx_frames;
 } can_bus_t;
 
 esp_err_t can_bus_init(can_bus_t *b, int bus_id, gpio_num_t tx_pin, gpio_num_t rx_pin, gpio_num_t stb_pin,

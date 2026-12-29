@@ -9,8 +9,7 @@ static uint32_t s_reportAt = 0;
 static can_bridge_report_t s_report = {};
 
 // Liveness / history for the freshness and side-of-caution decisions.
-static bool s_everConnected = false;
-static bool s_everReport = false;
+static bool s_everSeen = false; // bridge ever authenticated or reported an advancing report
 static bool s_everFreshReport = false; // at least one advancing + fresh-source report has arrived
 static uint32_t s_lastFreshMs = 0;   // when the last valid CANREPORT arrived
 static uint32_t s_connectedAtMs = 0; // when the bridge last authenticated
@@ -22,12 +21,34 @@ static uint32_t s_lastSeqChangeMs = 0;
 static bool s_motionLatched = false;
 static uint32_t s_lastAwakeMs = 0; // last fresh report with AWAKE set (for the sleep-clear timeout)
 
+// Freshness is end-to-end: connected, a report exists, its age, the sequence advance time,
+// and the report's oldest source sample must all be within CAN_BRIDGE_REPORT_STALE_MS.
+// Shared by vehicleSignalsGet() (which reports effAge) and vehicleSignalsCanCaution() so the
+// two cannot drift apart. `now` is captured by the caller after releasing the critical section.
+static bool vsIsFresh(bool have, bool connected, bool haveSeq, uint32_t at, uint32_t seqChangeAt,
+                      uint16_t sampleAge, uint32_t now, uint32_t *effAgeOut)
+{
+    if (!have || !connected)
+        return false;
+    const uint32_t age = now - at;
+    if (age > CAN_BRIDGE_REPORT_STALE_MS)
+        return false;
+    if (haveSeq && (uint32_t)(now - seqChangeAt) > CAN_BRIDGE_REPORT_STALE_MS)
+        return false;
+    const uint32_t effAge = age + (uint32_t)sampleAge;
+    if (effAge > CAN_BRIDGE_REPORT_STALE_MS)
+        return false;
+    if (effAgeOut)
+        *effAgeOut = effAge;
+    return true;
+}
+
 void vehicleSignalsSetBridgeConnected(bool connected)
 {
     portENTER_CRITICAL(&vsMux);
     if (connected)
     {
-        s_everConnected = true;
+        s_everSeen = true;
         s_connectedAtMs = millis();
     }
     s_bridgeConnected = connected;
@@ -59,7 +80,7 @@ bool vehicleSignalsOnReport(const can_bridge_report_t &r, uint32_t nowMs)
         s_report = r;
         s_reportAt = nowMs;
         s_haveReport = true;
-        s_everReport = true;
+        s_everSeen = true;
     }
     // Only a report with an advancing sequence AND a fresh source sample updates healthy history
     // and motion state. A frozen/repeated/older packet must not keep the 60 s grace alive or clear
@@ -118,18 +139,8 @@ bool vehicleSignalsGet(VehicleSignals &out)
     const uint32_t seqChangeAt = s_lastSeqChangeMs;
     const can_bridge_report_t r = s_report;
     portEXIT_CRITICAL(&vsMux);
-    if (!have || !connected)
-        return false;
-    const uint32_t now = millis();
-    const uint32_t age = now - at;
-    if (age > CAN_BRIDGE_REPORT_STALE_MS)
-        return false;
-    // A frozen report (same seq repeated) from a wedged bridge is stale even if packets keep arriving.
-    if (haveSeq && (uint32_t)(now - seqChangeAt) > CAN_BRIDGE_REPORT_STALE_MS)
-        return false;
-    // End-to-end freshness: the report's oldest source sample must still be within the budget.
-    const uint32_t effAge = age + (uint32_t)r.sample_age_ms;
-    if (effAge > CAN_BRIDGE_REPORT_STALE_MS)
+    uint32_t effAge = 0;
+    if (!vsIsFresh(have, connected, haveSeq, at, seqChangeAt, r.sample_age_ms, millis(), &effAge))
         return false;
 
     out.awake = (r.flags & CAN_REPORT_FLAG_AWAKE) != 0;
@@ -163,19 +174,14 @@ bool vehicleSignalsCanCaution()
     const uint32_t at = s_reportAt;
     const bool haveSeq = s_haveSeq;
     const uint32_t seqChangeAt = s_lastSeqChangeMs;
-    const bool everSeen = s_everReport || s_everConnected;
+    const bool everSeen = s_everSeen;
     const bool motionLatched = s_motionLatched;
     const uint16_t sampleAge = s_report.sample_age_ms;
     const uint32_t flags = s_report.flags;
     portEXIT_CRITICAL(&vsMux);
     if (!everSeen)
         return false; // no CAN bridge on this car: nothing was lost
-    const uint32_t now = millis();
-    const uint32_t age = now - at;
-    const bool fresh = connected && have && age <= CAN_BRIDGE_REPORT_STALE_MS &&
-                       (!haveSeq || (uint32_t)(now - seqChangeAt) <= CAN_BRIDGE_REPORT_STALE_MS) &&
-                       age + (uint32_t)sampleAge <= CAN_BRIDGE_REPORT_STALE_MS;
-    if (!fresh)
+    if (!vsIsFresh(have, connected, haveSeq, at, seqChangeAt, sampleAge, millis(), nullptr))
         return true; // bridge was providing data and is now disconnected / stale / frozen
     const bool awake = (flags & CAN_REPORT_FLAG_AWAKE) != 0;
     const bool speedValid = (flags & CAN_REPORT_FLAG_SPEED_VALID) != 0;
@@ -197,7 +203,7 @@ bool vehicleSignalsMotionUnresolved()
 bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs)
 {
     portENTER_CRITICAL(&vsMux);
-    const bool everSeen = s_everReport || s_everConnected;
+    const bool everSeen = s_everSeen;
     const bool everFresh = s_everFreshReport;
     const uint32_t lastFresh = s_lastFreshMs;
     const uint32_t connectedAt = s_connectedAtMs;
@@ -214,7 +220,7 @@ bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs)
 bool vehicleSignalsBridgeEverSeen()
 {
     portENTER_CRITICAL(&vsMux);
-    const bool everSeen = s_everReport || s_everConnected;
+    const bool everSeen = s_everSeen;
     portEXIT_CRITICAL(&vsMux);
     return everSeen;
 }

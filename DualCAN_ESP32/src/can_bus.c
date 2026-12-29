@@ -55,6 +55,7 @@ esp_err_t can_bus_init(can_bus_t *b, int bus_id, gpio_num_t tx_pin, gpio_num_t r
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "bus%d install failed: %s", bus_id, esp_err_to_name(err));
+        b->handle = NULL;
         return err;
     }
     err = twai_start_v2(b->handle);
