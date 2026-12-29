@@ -29,8 +29,10 @@ DualCAN_ESP32/dbc/
 > **Shipped `profile.cfg` is a placeholder and will not connect out of the box:** it has
 > `ble_name=CHG-0000` and `bridge_key=0x00000000`. The bridge loads the DBC and keeps decoding CAN
 > frames, but provisioning is fail-closed, so BLE stays disabled until you set a unique `ble_name`
-> (1..8 chars, matching the manifold's saved BLE name) and a non-zero, non-default `bridge_key`
-> (matching the manifold's `-DCAN_BRIDGE_AUTH_KEY`). See **Provisioning** below.
+> (1..8 chars, matching the manifold's saved BLE name, not the shared default `OASMan`) and a
+> non-zero, non-default `bridge_key` (matching the manifold's non-default
+> `-DCAN_BRIDGE_AUTH_KEY`; the manifold also rejects its default key unless built with
+> `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`). See **Provisioning** below.
 
 The folder is the PlatformIO data directory (`data_dir = dbc` in `platformio.ini`). It is flashed into the
 board's SPIFFS partition (`spiffs`, 0x210000, 1.875 MB) as a filesystem image; at boot the firmware mounts
@@ -66,7 +68,7 @@ signals. Confirm the harness exposes both CAN pairs before installing.
 
 | Role | DBC signal | Bus / ID | Layout (from the DBC) | Notes |
 |---|---|---|---|---|
-| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 12\|12 @1+ (0.08, -40) kph, range -40..285 | SNA raw 4095; negative values rejected; sent as 0.01 m/s |
+| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 12\|12 @1+ (0.08, -40) kph, range -40..285 | SNA raw 4095; values down to -0.14 m/s accepted and clamped to 0 (more negative rejected); sent as 0.01 m/s |
 | gear | `DI_gear` | 0 / 0x118 (280) | 21\|3 @1+ (1, 0), range 0..7 | `VAL_`: 1=P 2=R 3=N 4=D; 0=INVALID, 7=SNA |
 | steering | `SCCM_steeringAngle` | 1 / 0x129 (297) | 16\|14 @1+ (0.1, -819.2) deg, range -819.2..819 | only valid when `SCCM_steeringAngleValidity` (30\|2) == 1 and `SCCM_steeringAngleSensorStatus` (14\|2) == 0 |
 
@@ -146,8 +148,10 @@ The decoder is generic. To add a car:
    ```
 
    `flags=0x7f` shows all roles valid (bit0 awake, bit1 speed, bit2 gear, bit3 steering, bit4/5
-   bus0/1 alive, bit6 lateral accel); with a live CAN stream the bus-alive and awake bits are set, so
-   the full mask is `0x7f` (e.g. `0x6f`/`0x4f` are not reachable combinations for a real stream). If the log shows `car profile load failed: ...`, fix
+   bus0/1 alive, bit6 lateral accel); with a live Tesla CAN stream the bus-alive and awake bits are
+   set, so the expected full-profile mask is `0x7f`. `0x6f` is possible on a generic single-bus setup
+   (one bus-alive bit clear); `0x4f` (both bus-alive bits clear) is impossible while any signal is
+   valid, since a valid signal implies its source bus is alive. If the log shows `car profile load failed: ...`, fix
    `profile.cfg`/DBC and re-flash `uploadfs`. If a signal stays invalid while driving, check the bus number
    in `profile.cfg` first, then the DBC bit layout.
 5. **Verify in the car** against the touchscreen: speed matches, gear follows P/R/N/D, steering sign
@@ -253,18 +257,20 @@ decoded values every 10 s. On the board:
   unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact manifold
   saved `bleName`, not the shared default `OASMan`) and a unique non-zero `bridge_key=` (not
   `CAN_BRIDGE_DEFAULT_KEY`); the shipped `dbc/profile.cfg` is a non-connecting placeholder
-  (`ble_name=CHG-0000`, `bridge_key=0x00000000`). Build the manifold with the matching
-  `-DCAN_BRIDGE_AUTH_KEY=0x...` (or its build-default) and set its saved `bleName` to the same name;
-  the bridge sends `bridge_key=` from `profile.cfg` (the `CAN_BRIDGE_AUTH_KEY` macro is only a fallback
-  when `bridge_key=` is omitted). The manifold also rejects BLE names longer than 8 chars. For a
+  (`ble_name=CHG-0000`, `bridge_key=0x00000000`). Build the manifold with the matching non-default
+  `-DCAN_BRIDGE_AUTH_KEY=0x...` (the manifold rejects the bridge role unless its build uses that
+  matching non-default key) and set its saved `bleName` to the same name; the bridge sends
+  `bridge_key=` from `profile.cfg` (the `CAN_BRIDGE_AUTH_KEY` macro is only a fallback when
+  `bridge_key=` is omitted). The manifold also rejects BLE names longer than 8 chars. For a
   deliberate bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
 - **BLE transport security (residual risk):** the GATT link is not bonded/encrypted; the UI passkey,
   bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. On the manifold,
   auth responses are scrubbed to just the result (passkey/role/bridge key not echoed), bridge handles
-  cannot read characteristics, and auth packets are not serial-dumped, so the shared REST read buffer
-  does not leak secrets to an authed UI client; the residual risk is the unencrypted transport itself.
-  Implement bonded LE Secure Connections or an authenticated challenge/session before trusting it in
-  hostile RF environments.
+  cannot read characteristics, and auth packets are not serial-dumped; `STARTWEB` packets (Wi-Fi
+  SSID/password) are also excluded from the serial dump, so the shared REST read buffer and serial
+  log do not leak those secrets to an authed UI client; the residual risk is the unencrypted transport
+  itself. Implement bonded LE Secure Connections or an authenticated challenge/session before trusting
+  it in hostile RF environments.
 - **CAN message integrity:** `DI_speed` (CRC) and `SCCM_steeringAngleSensor` (checksum/counter) fields in
   the Tesla DBC are **not validated** by the decoder. SNA, message DLC, signal freshness (700 ms) and
   plausibility ranges are checked, but plausible corrupted/replayed frames are accepted. Do not rely on

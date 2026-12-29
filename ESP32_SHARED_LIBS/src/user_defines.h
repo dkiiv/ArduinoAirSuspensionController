@@ -114,8 +114,9 @@
    way or bag pressure shows air actually flowed (>= HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA in the
    expected direction); no height change AND no pressure change is treated as no-flow (stop, no
    latch, no undo). A sensor-fault vent is undone with an equal air-up pulse. A fill starting at/below
-   max(minRide, 10 %) may take HEIGHT_VALVE_GUARD_LIFT_MS to lift off. Set 0 to disable all guard paths
-   (coarse, fine open-time, fine stall). Tune on-car. */
+   max(minRide, 10 %) may take HEIGHT_VALVE_GUARD_LIFT_MS of accumulated valve-open time to lift off.
+   Set 0 to disable the guard latch/undo/trip paths (coarse, fine open-time, blind budget); the fine
+   stall detector still stops after FINE_PULSE_MAX_TRIES unchanged reads. Tune on-car. */
 #define HEIGHT_VALVE_GUARD_MS 500
 #define HEIGHT_VALVE_GUARD_LIFT_MS 3000 // a fill starting at/below max(minRide,10%) may take this long to lift off
 #define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f

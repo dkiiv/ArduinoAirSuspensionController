@@ -13,9 +13,10 @@ safety/correctness fixes in this branch (REST write-length validation, BLE adver
 secret scrubbing, profile-storage read/write mutex, profile-index read/save bounds, non-air-out active-profile split,
 Wheel goal arbitration/cancellation infrastructure) remain active. The DualCAN board
 firmware itself is always bridge firmware; build the manifold with the switch flipped for the integration.
-Height hold works **fill-only**
-without a bridge (CAUTION: never auto vent, min-ride + below-target air-up allowed); the bridge/speed
-evidence is required for automatic venting, twist adoption, driving hold and `riseOnStart`.
+In an `ENABLE_CAN_BRIDGE 1` build, height hold works **fill-only**
+without a bridge connected (CAUTION: never auto vent, min-ride + below-target air-up allowed); the
+bridge/speed evidence is required for automatic venting, twist adoption, driving hold and `riseOnStart`.
+With `ENABLE_CAN_BRIDGE 0` height hold is compiled out entirely.
 
 ## Data path
 
@@ -79,12 +80,14 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   - Status notifications (4 Hz) are not sent to the bridge; only REST auth + CANREPORT cross the link.
   - Characteristic reads from a bridge handle are denied (`ATT_ERROR_READ_NOT_PERMITTED`): the bridge
     never needs to read the shared REST buffer.
-  - An already-authenticated bridge handle that re-authenticates with the UI role (`args[8] = 0`) is
-    removed from `canBridgeClients`; the bridge-connected flag and reset-on-disconnect hook are updated
-    (it becomes a normal UI client). Same-handle bridge re-auth still works and a second bridge is rejected.
+  - An already-authenticated bridge handle that re-authenticates with any role != 1 (non-bridge, e.g.
+    `args[8] = 0`) is removed from `canBridgeClients`; the bridge-connected flag and reset-on-disconnect
+    hook are updated (it becomes a normal UI client). Same-handle bridge re-auth still works and a second
+    bridge is rejected.
   - Auth responses are scrubbed before queueing (`args[0..3]` passkey, `args[8]` role, `args[9..12]`
-    bridge key zeroed; only the result in `args[4..7]` remains) and auth packets are not dumped to serial,
-    so the shared REST read buffer cannot echo secrets to an authed UI client.
+    bridge key zeroed; only the result in `args[4..7]` remains), auth packets are not dumped to serial,
+    and `STARTWEB` packets (which carry the Wi-Fi SSID/password) are also excluded from the serial dump,
+    so the shared REST read buffer / log cannot echo secrets to an authed UI client.
   - On disconnect the bridge's vehicle state is dropped only when the last bridge client is gone.
 - New packet `CANREPORT = 40` (BTOasIdentifier), version 3: flags (awake, speed/gear/steering/lateral-accel
   valid, BUS0/1 alive), gear (1=P..4=D), speed 0.01 m/s, steering 0.1 deg, seq/uptime ms, lateral
@@ -131,7 +134,9 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   (and auth on the REST characteristic). All UI/actuation/config/reboot commands, direct valve
   characteristic writes and characteristic reads from a bridge handle are ignored/denied. Bridge state
   is accepted only after exact 104-byte auth + matching bridge key + single bridge connection. An
-  already-authenticated bridge handle that re-authenticates as UI loses the bridge role.
+  already-authenticated bridge handle that re-authenticates with any role != 1 (non-bridge) loses the
+  bridge role. A failed auth/re-auth attempt from an already-authenticated handle drops its privileges
+  and releases any valves it held.
 - **Passkey:** both firmwares now default to `BLE_PASSKEY = 202778` in
   `ESP32_SHARED_LIBS/src/user_defines.h`, matching `origin/tesla`; the DualCAN default `CAN_BRIDGE_PASSKEY`
   is 202778 too. **Documented for the future upstream PR:** the upstream mobile app default is still
@@ -141,9 +146,10 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
 - **BLE transport security (residual risk):** the manifold GATT link is not bonded/encrypted; the UI
   passkey, bridge key and CANREPORT packets cross the existing unencrypted BLE connection. A nearby
   attacker able to observe/capture traffic could impersonate a peer or inject vehicle state. Auth
-  responses no longer echo the passkey/role/bridge key, bridge handles cannot read characteristics, and
-  auth packets are not serial-dumped, so the shared REST read buffer no longer exposes secrets to an
-  authed UI client; the remaining risk is the unencrypted transport itself. Use only in a trusted RF
+  responses no longer echo the passkey/role/bridge key, bridge handles cannot read characteristics,
+  auth packets are not serial-dumped, and `STARTWEB` (Wi-Fi credential) packets are excluded from the
+  serial dump, so the shared REST read buffer / serial log no longer exposes those secrets to an authed
+  UI client; the remaining risk is the unencrypted transport itself. Use only in a trusted RF
   environment until LE Secure Connections/bonded characteristics or an authenticated session challenge
   is implemented.
 - **No-ACC / BT-only builds:** `isVehicleInUse()` has NO always-true wire fallback. v2/no-ACC builds
@@ -228,12 +234,12 @@ log on the bridge side and the on-car validation checklist.
   formula + disabled geometry; wrong-bus/unknown ID/short frame rejection; staleness (700 ms),
   awake/bus-alive, sample age; CANREPORT v3 packet round-trip incl. lateral accel; bridge auth role
   byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 105/105 height-hold checks over 26 scenarios + 22/22 valve-response
+- `OASMan_ESP32/test/run_tests.sh`: 110/110 height-hold checks over 27 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
   bounds checks + 22/22 vehicle-status block checks + 48/48 stance-rule checks + 25/25
   motion-interlock checks + 55/55 web-controller compat checks; see `docs/height-hold.md` and
   `docs/can-bridge.md`.
-- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~681 KB image) and `-t buildfs` creates the
+- `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~682 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
   strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the
   car or a second ACKing ECU on the bench.

@@ -81,8 +81,8 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
 - **Scale:** quiet rail `#30353A`, marks `#6A7178`, needles white `#EDEFF1` with ink letters;
   riser neutral `#4A5157`, amber `#FFB020` only while the front and rear are apart in a stance.
 - **Type:** Montserrat (SemiBold 30 for keys and the action label, SemiBold 20 for needle letters,
-  Medium 18/16 for messages and secondary). Replaces B612; four subset fonts, controller flash
-  2,634,738 B (about 2.6 KB smaller than with B612).
+  Medium 18/16 for messages and secondary). Four subset Montserrat fonts in
+  `Wireless_Controller/src/ui/fonts/` replace the earlier B612 fonts.
 - **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
   linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
   `prefers-reduced-motion`; the firmware sets positions directly.
@@ -136,14 +136,13 @@ hold then drops to its fill-only caution behaviour, so nothing vents on untruste
 ## Build
 
 ```bash
-# Controller (fonts are converted B612 in Wireless_Controller/src/ui/fonts)
+# Controller (fonts are converted Montserrat in Wireless_Controller/src/ui/fonts)
 version_num=test release_tag_name=build-local pio run -e controller_ws3p5_release
 # Manifold
 version_num=test release_tag_name=build-local pio run -e manifold_v4_release
 ```
 
-Measured at this commit: controller flash 2,636,018 B (was 2,595,390 B; the +40.6 KB is mostly the
-B612 fonts), manifold build succeeds. Host tests (`OASMan_ESP32/test/run_tests.sh`,
+The controller and manifold builds succeed. Host tests (`OASMan_ESP32/test/run_tests.sh`,
 `Wireless_Controller/test/run_tests.sh`) all pass, including 48/48 stance-rule checks and 25/25
 motion-interlock checks.
 

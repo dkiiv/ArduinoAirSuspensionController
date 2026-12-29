@@ -304,6 +304,16 @@ static void releaseBleHeldValves(hci_con_handle_t conn_id)
     valveTableOwner = HCI_CON_HANDLE_INVALID;
 }
 
+// A failed auth attempt from an already-authenticated handle must not retain its old privileges.
+static void dropAuthPrivileges(hci_con_handle_t conn_id)
+{
+    if (!isAuthed(conn_id))
+        return;
+    releaseBleHeldValves(conn_id);
+    removeAuthed(conn_id);
+    Serial.printf("Failed re-auth dropped privileges on handle %i\n", conn_id);
+}
+
 // True only when a FRESH CAN signal says the vehicle is moving (gear != P or speed > 0.5 mph).
 // No bridge / stale data / invalid signals return false: manual valves and preset saves keep
 // the upstream desk/web-controller behaviour (CAN loss must never gate manual control).
@@ -340,9 +350,11 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             log_i("REST write rejected: short length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
             return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
+        // 10 Hz bridge reports flood the log; auth carries the passkey/key, STARTWEB the Wi-Fi password.
         if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT &&
-            rxRestPacket.cmd != BTOasIdentifier::AUTHPACKET)
-            rxRestPacket.dump(); // 10 Hz bridge reports flood the log; auth carries the passkey/key
+            rxRestPacket.cmd != BTOasIdentifier::AUTHPACKET &&
+            rxRestPacket.cmd != BTOasIdentifier::STARTWEB)
+            rxRestPacket.dump();
         if (isAuthed(con_handle))
         {
             runReceivedPacket(con_handle, &rxRestPacket);
@@ -382,6 +394,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                         // Bridge role requires the dedicated bridge key (separate from the UI passkey),
                         // a non-default per-vehicle key (unless deliberate setup mode), and is single-client
                         // (the already-connected bridge handle may re-authenticate itself).
+                        dropAuthPrivileges(con_handle);
                         ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                         Serial.println("CAN bridge auth rejected: key mismatch/default or bridge already connected");
                     }
@@ -412,6 +425,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 }
                 else
                 {
+                    dropAuthPrivileges(con_handle);
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                 }
                 // Do not echo the request secrets through the queued response / shared REST read

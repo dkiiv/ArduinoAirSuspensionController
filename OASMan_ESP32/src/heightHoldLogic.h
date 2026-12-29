@@ -107,6 +107,11 @@ public:
     // goals so an explicit preset change doesn't level the twist away. Returns true if adjusted.
     bool adjustTargetsForPresetLoad(float goals[HH_CORNERS]) const;
 
+    // Sync the cached ignoreTwist_ flag with the current stance state before an out-of-band call
+    // (e.g. loadProfileAirUp) evaluates adjustTargetsForPresetLoad; update() only refreshes it at
+    // the height-hold tick rate.
+    void setIgnoreTwist(bool ignore) { ignoreTwist_ = ignore; }
+
     float twist() const { return twistW_; }
     bool twistValid() const { return twistValid_; }
     bool driving() const { return driving_; }

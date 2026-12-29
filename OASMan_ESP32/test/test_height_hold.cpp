@@ -334,6 +334,39 @@ static void test_preset_while_parked_on_twist(void)
     check(near(s.logic.twist(), -5.0f), "twist unchanged by preset change");
 }
 
+static void test_stance_adjust_twist_sync(void)
+{
+    printf("preset load adjust: ignoreTwist synced across stance end\n");
+    Sim s;
+    driveToParkOnTwist(s);
+    check(s.logic.twistValid() && near(s.logic.twist(), -5.0f), "twist accepted before stance test");
+
+    // Active stance: update() cached ignoreTwist=true -> preset goals are NOT twist-adjusted.
+    s.in.ignoreTwist = true;
+    s.tick();
+    float goals[HH_CORNERS] = {60, 60, 60, 60};
+    bool adjusted = s.logic.adjustTargetsForPresetLoad(goals);
+    check(!adjusted && goals[0] == 60 && goals[1] == 60 && goals[2] == 60 && goals[3] == 60,
+          "active stance: adjust refused, goals flat");
+
+    // Stance ended (loader calls setIgnoreTwist(false) after stanceEndForPresetLoad) without
+    // waiting for the next height-hold tick: adjust must immediately apply the twist again.
+    s.logic.setIgnoreTwist(false);
+    goals[0] = goals[1] = goals[2] = goals[3] = 60;
+    adjusted = s.logic.adjustTargetsForPresetLoad(goals);
+    check(adjusted && goals[0] == 55 && goals[3] == 55 && goals[1] == 65 && goals[2] == 65,
+          "ended stance: adjust applies twist immediately (no wait for tick)");
+
+    // Reverse direction: cached false, setter true must refuse even before the next tick.
+    Sim t;
+    driveToParkOnTwist(t);
+    t.tick();
+    check(t.logic.adjustTargetsForPresetLoad(goals), "no stance: adjust applies twist");
+    t.logic.setIgnoreTwist(true);
+    float g2[HH_CORNERS] = {60, 60, 60, 60};
+    check(!t.logic.adjustTargetsForPresetLoad(g2) && g2[0] == 60, "setter true: adjust refused immediately");
+}
+
 static void test_driving_hold(void)
 {
     printf("driving hold\n");
@@ -975,6 +1008,7 @@ int main(void)
     test_twist_plus_plane();
     test_preset_while_driving();
     test_preset_while_parked_on_twist();
+    test_stance_adjust_twist_sync();
     test_driving_hold();
     test_min_ride_floor();
     test_thermal_and_unload();

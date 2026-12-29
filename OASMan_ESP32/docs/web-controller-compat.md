@@ -6,7 +6,7 @@ feature/can-bridge manifold firmware (new touchscreen UI, CAN bridge role, stanc
 
 Web-controller facts were extracted from the deployed Next.js bundle
 (`/_next/static/chunks/67df07d6d3200d03.js`) and mirrored in
-`OASMan_ESP32/test/test_web_controller_compat.cpp` (54 checks, run by `test/run_tests.sh`).
+`OASMan_ESP32/test/test_web_controller_compat.cpp` (55 checks, run by `test/run_tests.sh`).
 Web Bluetooth itself cannot run headless, so verification is static protocol analysis plus
 host-side packet round-trips through the real `BTOas.cpp` packers/accessors and this branch's
 `VehicleStatus` / `CanBridgeProtocol` / `profile_index` helpers.
@@ -17,7 +17,7 @@ host-side packet round-trips through the real `BTOas.cpp` packers/accessors and 
 |---|---|---|---|
 | Service filter | `navigator.bluetooth.requestDevice({filters:[{services:["679425c8-d3b4-4491-9eb2-3e3d15b625f0"]}]})` — no name filter | Advertisement still carries the same 128-bit service UUID; name is capped/truncated to 8 chars so the UUID AD structure stays intact | **OK** |
 | Characteristics | `f573f13f-…` REST notify (auth/config/preset/status-text), `66fda100-…` status notify (pressures/flags), `e225a15a-…` valve write | Handles/characteristics unchanged | **OK** |
-| Packet framing | Every REST write is a full 104-byte `BTOasPacket` (`cmd u16 LE`, sender, recipient, `args[100]`); valve write is 4 bytes | 104-byte packets unchanged. Short-write rejection only applies to REST; valve still accepts 4 bytes (and legacy short valve writes). Web and mobile app both send 104 bytes | **OK** |
+| Packet framing | Every REST write is a full 104-byte `BTOasPacket` (`cmd u16 LE`, sender, recipient, `args[100]`); valve write is 4 bytes | 104-byte packets unchanged. Short-write rejection only applies to REST; valve still accepts 4 bytes (and legacy short valve writes). The web UI sends 104-byte REST writes; the mobile app sends short raw writes for two legacy string commands (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, 4..103 bytes), which the manifold accepts and zero-pads; every other short write is rejected | **OK** |
 | Auth | Writes cmd 22 with `args[0..3]=passkey`, `args[4..7]=0` (WAITING), rest zero; expects cmd 22 reply with result at `args[4..7]` (1=success, 2=fail). Passkey field defaults to `202777` (overridable per browser via localStorage) | `args[8]` is 0 for the web client, so it is treated as a normal UI client (not the CAN bridge role). Reply still 104-byte cmd 22 with result 1/2 | **Protocol OK; passkey default mismatch (below)** |
 | Status packet | Requires `byteLength >= 20` and cmd 1; reads `args16[0..4]` pressures, `args8[10]` AI%, `args8[11]` reserved, `args32[3]` (bytes 12..15) status bitset | Same 104-byte `StatusPacket`; `args[0..15]` untouched. New `VehicleStatus` block occupies `args[16..24]` only; web ignores it. Old manifold (zero block) is ignored by new `decodeVehicleStatus` (version 0) | **OK** |
 | Config read/save | Cmd 21 (104 bytes), `setValues` at `args[15]`; reads fields at args 0..3, 4..7 (flags), 8..9, 12, 13, 14, 15, 16..19, 20, 21, 22, 24..27; save rebuilds from received `rawArgs`, sets `args[15]=1` | Layout and `ConfigValuesPacket` accessors unchanged; flag bits 0..6 unchanged (bit 5 retired/unused on both sides). Branch only adds goal-cancel side effect when `heightSensorMode` changes | **OK** |
@@ -35,9 +35,10 @@ host-side packet round-trips through the real `BTOas.cpp` packers/accessors and 
    pre-filled default with "incorrect passkey" until the user enters `202778`. An upgraded manifold
    keeps the passkey already stored in NVS. Left unchanged per branch policy.
 2. **Short REST writes are rejected** except `BROADCASTNAME` / `UPDATESTATUSREQUEST` (safety
-   hardening for truncated auth/CANREPORT). Both the web controller and the upstream mobile app
-   send full 104-byte packets, so neither is affected; any third-party client that sent truncated
-   binary packets would now be rejected.
+   hardening for truncated auth/CANREPORT). The web controller sends full 104-byte packets; the
+   upstream mobile app also sends 104-byte packets except its two legacy short string writes
+   (`BROADCASTNAME` / `UPDATESTATUSREQUEST`, 4..103 bytes), which remain accepted and zero-padded.
+   Any third-party client that sent other truncated binary packets would now be rejected.
 3. **Pre-auth characteristic reads are denied** (`ATT_ERROR_READ_NOT_PERMITTED` for status/REST/valve
    values). The web controller never reads values (it only subscribes to notifications and writes),
    so this does not affect it. Untested against every browser's Web Bluetooth implementation.
@@ -61,6 +62,7 @@ host-side packet round-trips through the real `BTOas.cpp` packers/accessors and 
 - Real Web Bluetooth session in Chrome/Android/iOS Bluefy (only static bundle analysis + host
   packet simulation possible here).
 - Mobile app and other BLE clients beyond the web controller were checked only at the packet-size
-  level (they also write 104-byte packets).
+  level: full 104-byte REST writes, except the mobile app's two legacy short string writes
+  (`BROADCASTNAME` / `UPDATESTATUSREQUEST`, 4..103 bytes) that the manifold accepts and zero-pads.
 - Hardware-in-the-loop behaviour with a CAN bridge simultaneously connected (bridge + web client
   concurrency) was not exercised on a device.

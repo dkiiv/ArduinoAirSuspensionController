@@ -674,7 +674,7 @@ bool Wheel::achieveFineGoal()
         // time, stop (same sensor-fault vs no-flow distinction and vent-undo rules as the coarse loop).
         // Same lift-off grace / bump-stop / low-tank exemptions as the coarse loop.
         const bool liftingOffFine = guard.armed && guard.direction > 0 && guard.startValue <= floorPct &&
-                                    guard.elapsedMs((uint32_t)millis()) < HEIGHT_VALVE_GUARD_LIFT_MS &&
+                                    guard.accumulatedOpenMs < HEIGHT_VALVE_GUARD_LIFT_MS &&
                                     guard.progress((float)trueVal) > -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
         if (getheightSensorMode() && guard.armed && guard.checkOpenTime((float)trueVal) && !liftingOffFine)
         {
@@ -719,7 +719,7 @@ bool Wheel::achieveFineGoal()
 #if ENABLE_CAN_BRIDGE
         const bool liftGrace = getheightSensorMode() && guard.armed && guard.direction > 0 &&
                                guard.startValue <= floorPct &&
-                               guard.elapsedMs((uint32_t)millis()) < HEIGHT_VALVE_GUARD_LIFT_MS &&
+                               guard.accumulatedOpenMs < HEIGHT_VALVE_GUARD_LIFT_MS &&
                                guard.progress((float)trueVal) >= -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
 #else
         const bool liftGrace = false;
@@ -818,12 +818,18 @@ bool Wheel::achieveFineGoal()
                 if (vd.sensorFault)
                 {
                     this->setHeightSensorFault((float)trueVal);
+#if SIX_VALVE_MANIFOLD == true
+                    // Release the pre-mark before the undo pulse re-marks the opposite direction;
+                    // holding this reference would keep the chamber valve pinned during undo settle.
+                    valve->releaseChamberPreMark(); // pre-marked by canOpen, never opened
+#endif
                     if (dir == FLOW_DOWN)
                         this->undoVentWithAirUp(ms);
                 }
                 this->heightGuardTripped = true;
 #if SIX_VALVE_MANIFOLD == true
-                valve->releaseChamberPreMark(); // pre-marked by canOpen, never opened
+                if (!vd.sensorFault)
+                    valve->releaseChamberPreMark(); // pre-marked by canOpen, never opened
 #endif
                 return false;
             }

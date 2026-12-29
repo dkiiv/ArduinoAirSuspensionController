@@ -128,6 +128,10 @@ bool heightHoldAdjustPresetGoals(int goals[4])
     for (int i = 0; i < HH_CORNERS; i++)
         f[i] = (float)goals[i];
     hhLock();
+    // The stance may have ended just before this call (an explicit preset load calls
+    // stanceEndForPresetLoad() then immediately heightHoldAdjustPresetGoals()); update() only
+    // refreshes ignoreTwist_ at its 200 ms tick, so sync it from the live stance here.
+    s_logic.setIgnoreTwist(stanceGet() != STANCE_NONE);
     const bool adjusted = s_logic.adjustTargetsForPresetLoad(f);
     hhUnlock();
     if (adjusted)

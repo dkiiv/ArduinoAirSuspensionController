@@ -162,9 +162,9 @@ is paused while caution is active.
   (`initPressureGoalAuto` / `Protective` / `Maintain` / `Sensorless` / `RiseOnStart` return false); explicit
   **User** goals are still executed. Height mode checks the tank against the bag before any fill (a tank
   below bag pressure would drain the bag backwards and falsely latch). A fill starting at or below
-  max(min ride, 10 %) may take up to `HEIGHT_VALVE_GUARD_LIFT_MS` (3000 ms) to lift off without being classed
-  as a fault — this lift-off grace applies to both the coarse guard and the fine guard/stall/blind-budget
-  paths. A reading that moves and then freezes closes the valve and stops the routine without a latch
+  max(min ride, 10 %) may take up to `HEIGHT_VALVE_GUARD_LIFT_MS` (3000 ms) of accumulated valve-open time to
+  lift off without being classed as a fault — this lift-off grace applies to the coarse guard, the fine
+  open-time guard and the fine-stall/blind-budget paths. A reading that moves and then freezes closes the valve and stops the routine without a latch
   or undo; a vent that started resting on the stops is not latched. The latch clears automatically when
   height mode is turned off or the normalized height reading (`levelValue` / `getSelectedInputValue()`
   in height mode) changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %)
@@ -174,13 +174,17 @@ is paused while caution is active.
   (A no-flow result would show unchanged pressure with `(no flow)` and no latch.)
   This guard covers both the coarse drive loop and the fine-pulse phase. Fine bursts are short, so each
   wheel also keeps a cross-call blind open-time budget: once 500 ms of fine open time in one direction has
-  not produced 1 % of progress, the routine stops and latches (and undoes a vent) only if pressure proves
-  flow; otherwise it stops with no latch. The budget resets on 1 % progress, direction change or a >= 2 %
-  jump, and starts fresh for each goal routine (no carry across goals). A lift-off fill starting at or
-  below max(min ride, 10 %) gets the same `HEIGHT_VALVE_GUARD_LIFT_MS` grace in the blind budget and
-  fine-stall detector; a vent starting on the bump stops or a fill with the tank at/below bag pressure
-  is not latched. A fine stall below the budget only stops the routine without latching or undoing.
-  `HEIGHT_VALVE_GUARD_MS=0` disables all guard paths (coarse, fine open-time, fine stall/undo).
+  not produced `HEIGHT_VALVE_GUARD_MIN_DELTA` (0.15 %) of progress, the routine stops and latches (and
+  undoes a vent) only if pressure proves flow; otherwise it stops with no latch. The budget resets on
+  `HEIGHT_VALVE_GUARD_MIN_DELTA` (0.15 %) progress, direction change or a >= 2 % jump, and starts fresh
+  for each goal routine (no carry across goals). A lift-off fill starting at or below max(min ride,
+  10 %) gets the same `HEIGHT_VALVE_GUARD_LIFT_MS` of accumulated valve-open time as grace in the blind
+  budget and fine-stall detector; a vent starting on the bump stops or a fill with the tank at/below bag
+  pressure is not latched. A fine stall below the budget only stops the routine without latching or
+  undoing. `HEIGHT_VALVE_GUARD_MS=0` disables the guard latch/undo/trip paths (coarse guard, fine
+  open-time guard, blind budget and `heightGuardTripped`), but the upstream fine stall detector still
+  returns false after `FINE_PULSE_MAX_TRIES` (8) unchanged reads — it is not disabled by the guard
+  switch.
   A trip in either phase also ends the routine's final cross-corner recheck rounds
   (`heightGuardTripped`) so the same routine cannot re-enter the fine phase and vent again.
   Manual direct valve control (BLE valve characteristic / gamepad) is an explicit path and is not
@@ -253,11 +257,11 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged; 0 disables all guard paths (coarse/fine/fine-stall) |
+| `HEIGHT_VALVE_GUARD_MS` | 500 ms | height-mode valve open time before a no/wrong-movement response is judged; 0 disables the guard latch/undo/trip paths (coarse, fine open-time, blind budget) but the fine stall detector still stops after 8 unchanged reads |
 | `HEIGHT_VALVE_GUARD_MIN_DELTA` | 0.15 % | minimum height movement in the commanded direction within the guard window |
 | `HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA` | 1.0 psi | expected-direction bag pressure movement that proves air flowed despite no height response (latches sensor fault) |
 | `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` | 1.0 % | normalized height change (held 2 s while idle) that clears a latched sensor fault |
-| `HEIGHT_VALVE_GUARD_LIFT_MS` | 3000 ms | max lift-off time for a fill starting at/below max(min ride, 10 %) |
+| `HEIGHT_VALVE_GUARD_LIFT_MS` | 3000 ms | max lift-off accumulated valve-open time for a fill starting at/below max(min ride, 10 %) |
 
 ## Integration points
 
@@ -315,13 +319,13 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 ## Bench verification
 
-- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **105/105** height-hold checks over 26
+- `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **110/110** height-hold checks over 27
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks, **8/8** profile-index bounds checks, **22/22** vehicle-status block checks,
   **48/48** stance-rule checks, **25/25** motion-interlock checks and **55/55** web-controller
   compat checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
-  preset while driving; preset while parked on twist; driving hold; min-ride floor; above-target venting;
+  preset while driving; preset while parked on twist; stance end/preset-load ignoreTwist sync; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);
   no-speed-is-caution (fill-only bridgeless, never vent); twist edge cases (single-corner drop rejected,
   below-min re-adopts twist); OFF load-then-leak; disable/re-enable cleanup; min-ride during activity

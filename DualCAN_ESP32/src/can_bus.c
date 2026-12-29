@@ -115,10 +115,15 @@ void can_bus_service(can_bus_t *b, uint32_t now_ms)
     {
         if (st.state == TWAI_STATE_STOPPED && off_since[b->bus_id])
         {
-            // Recovery finished (bus-off -> recovering -> stopped); restart the controller.
+            // Recovery finished (bus-off -> recovering -> stopped); restart the controller. Keep
+            // the recovery pending marker on a failed start so the next service call retries.
             ESP_LOGW(TAG, "bus%d recovery complete -> restart", b->bus_id);
-            twai_start_v2(b->handle);
+            if (twai_start_v2(b->handle) == ESP_OK)
+                off_since[b->bus_id] = 0;
         }
-        off_since[b->bus_id] = 0;
+        else
+        {
+            off_since[b->bus_id] = 0;
+        }
     }
 }
