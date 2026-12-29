@@ -1171,6 +1171,7 @@ void ui_reinit()
     if (busy)
         return;
     busy = true;
+    const SCREEN prevScreen = currentScreen; // restore Drive / Manual / Settings like ui.cpp
     currentScreen = SCREEN_NONE;
     currentScr = nullptr;
     scrDrive.cleanup();
@@ -1180,6 +1181,10 @@ void ui_reinit()
     if (settingsScreen) { lv_obj_del(settingsScreen); settingsScreen = nullptr; }
     if (manualScreen) { lv_obj_del(manualScreen); manualScreen = nullptr; }
     uiEnsureScreens();
+    if (prevScreen == SCREEN_SETTINGS)
+        uiOpenSettings();
+    else if (prevScreen == SCREEN_PRESETS)
+        uiOpenManual();
     busy = false;
 }
 
