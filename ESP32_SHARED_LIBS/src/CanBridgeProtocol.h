@@ -152,15 +152,7 @@ static inline int can_bridge_auth_result(const uint8_t *pkt, size_t len)
     if (len != CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_AUTH)
         return 0;
     const uint32_t r = can_bridge_get_le32(pkt + 4 + 4);
-    if (r == 0)
-        return -1;
-    if (r == 1)
-        return 1;
-    if (r == 2)
-        return 2;
-    if (r == 3)
-        return 3;
-    return 0;
+    return r > 3 ? 0 : (r == 0 ? -1 : (int)r);
 }
 
 static inline void can_bridge_encode_report(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], const can_bridge_report_t *r)

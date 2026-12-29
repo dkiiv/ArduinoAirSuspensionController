@@ -86,6 +86,38 @@ static void abort_link(uint8_t reason)
     reset_link();
 }
 
+static void set_state(bb_state_t st)
+{
+    s.state = st;
+    s.state_since_ms = now_ms();
+}
+
+static void terminate_rc(const char *what, int rc)
+{
+    ESP_LOGW(TAG, "%s rc=%d", what, rc);
+    ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static int terminate_not_found(const char *what)
+{
+    ESP_LOGW(TAG, "%s not found", what);
+    ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    return 0;
+}
+
+static int abort_logged(const char *what, const char *detail)
+{
+    ESP_LOGW(TAG, "%s %s -> aborting link", what, detail);
+    abort_link(BLE_ERR_REM_USER_CONN_TERM);
+    return 0;
+}
+
+static void abort_status(const char *what, int status)
+{
+    ESP_LOGW(TAG, "%s discovery failed status=%d -> aborting link", what, status);
+    abort_link(BLE_ERR_REM_USER_CONN_TERM);
+}
+
 static void start_scan(void);
 static void start_connect(void);
 static void start_disc_svc(void);
@@ -100,8 +132,7 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg);
 static int mtu_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint16_t mtu, void *arg)
 {
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
+    if (conn_handle != s.conn_handle) return 0;
     ESP_LOGI(TAG, "MTU exchange: status=%d mtu=%u", error ? error->status : -1, mtu);
     if (s.state != BB_MTU)
         return 0;
@@ -129,8 +160,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         }
         s.conn_handle = event->connect.conn_handle;
         ESP_LOGI(TAG, "connected handle=%u", s.conn_handle);
-        s.state = BB_MTU;
-        s.state_since_ms = now_ms();
+        set_state(BB_MTU);
         {
             int rc = ble_gattc_exchange_mtu(s.conn_handle, mtu_cb, NULL);
             if (rc != 0)
@@ -171,8 +201,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             if (res == 1)
             {
                 ESP_LOGI(TAG, "authenticated as CAN bridge");
-                s.state = BB_READY;
-                s.state_since_ms = now_ms();
+                set_state(BB_READY);
                 s.write_busy = false;
             }
             else if (res == 2)
@@ -214,8 +243,7 @@ static void start_scan(void)
     if (!s.synced)
         return;
     s.have_peer = false;
-    s.state = BB_SCANNING;
-    s.state_since_ms = now_ms();
+    set_state(BB_SCANNING);
     struct ble_gap_disc_params params;
     memset(&params, 0, sizeof(params));
     params.filter_policy = BLE_HCI_SCAN_FILT_NO_WL;
@@ -274,8 +302,7 @@ static void start_connect(void)
 {
     if (!s.have_peer)
         return;
-    s.state = BB_CONNECTING;
-    s.state_since_ms = now_ms();
+    set_state(BB_CONNECTING);
     int rc = ble_gap_connect(s.own_addr_type, &s.peer, 10000, NULL, gap_event_cb, NULL);
     if (rc != 0)
     {
@@ -322,47 +349,23 @@ static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
                   void *arg)
 {
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
-    if (!error)
-    {
-        ESP_LOGW(TAG, "service discovery callback with NULL error -> aborting link");
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-        return 0;
-    }
+    if (conn_handle != s.conn_handle) return 0;
+    if (!error) return abort_logged("service discovery", "callback with NULL error");
     if (error->status == 0)
     {
-        if (!svc)
-        {
-            ESP_LOGW(TAG, "service discovery success with NULL svc -> aborting link");
-            abort_link(BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
+        if (!svc) return abort_logged("service discovery", "success with NULL svc");
         s.svc_start = svc->start_handle;
         s.svc_end = svc->end_handle;
     }
     else if (error->status == BLE_HS_EDONE)
     {
-        if (!s.svc_start)
-        {
-            ESP_LOGW(TAG, "OASMan service not found");
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
-        s.state = BB_DISC_CHR;
-        s.state_since_ms = now_ms();
+        if (!s.svc_start) return terminate_not_found("OASMan service");
+        set_state(BB_DISC_CHR);
         int rc = ble_gattc_disc_chrs_by_uuid(s.conn_handle, s.svc_start, s.svc_end, &OASMAN_REST_UUID.u, chr_cb, NULL);
-        if (rc != 0)
-        {
-            ESP_LOGW(TAG, "characteristic discovery rc=%d", rc);
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        }
+        if (rc != 0) terminate_rc("characteristic discovery", rc);
     }
     else
-    {
-        ESP_LOGW(TAG, "service discovery failed status=%d -> aborting link", error->status);
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-    }
+        abort_status("service", error->status);
     return 0;
 }
 
@@ -370,34 +373,17 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
                   void *arg)
 {
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
-    if (!error)
-    {
-        ESP_LOGW(TAG, "characteristic discovery callback with NULL error -> aborting link");
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-        return 0;
-    }
+    if (conn_handle != s.conn_handle) return 0;
+    if (!error) return abort_logged("characteristic discovery", "callback with NULL error");
     if (error->status == 0)
     {
-        if (!chr)
-        {
-            ESP_LOGW(TAG, "characteristic discovery success with NULL chr -> aborting link");
-            abort_link(BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
+        if (!chr) return abort_logged("characteristic discovery", "success with NULL chr");
         s.rest_val_handle = chr->val_handle;
     }
     else if (error->status == BLE_HS_EDONE)
     {
-        if (!s.rest_val_handle)
-        {
-            ESP_LOGW(TAG, "REST characteristic not found");
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
-        s.state = BB_DISC_CCCD;
-        s.state_since_ms = now_ms();
+        if (!s.rest_val_handle) return terminate_not_found("REST characteristic");
+        set_state(BB_DISC_CCCD);
         s.cccd_handle = 0;
         // Restrict descriptor discovery to the REST characteristic's descriptor range. NimBLE starts at
         // start_handle + 1 and reports start_handle as chr_val_handle for every descriptor, so scanning
@@ -407,17 +393,10 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
         // REST CCCD at rest_val_handle + 1 (0x000d for REST value 0x000c).
         int rc = ble_gattc_disc_all_dscs(s.conn_handle, s.rest_val_handle, (uint16_t)(s.rest_val_handle + 1),
                                          dsc_cb, NULL);
-        if (rc != 0)
-        {
-            ESP_LOGW(TAG, "descriptor discovery rc=%d", rc);
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        }
+        if (rc != 0) terminate_rc("descriptor discovery", rc);
     }
     else
-    {
-        ESP_LOGW(TAG, "characteristic discovery failed status=%d -> aborting link", error->status);
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-    }
+        abort_status("characteristic", error->status);
     return 0;
 }
 
@@ -426,8 +405,7 @@ static int auth_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
 {
     (void)attr;
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
+    if (conn_handle != s.conn_handle) return 0;
     if (error->status != 0)
     {
         ESP_LOGW(TAG, "auth write status=%d", error->status);
@@ -437,8 +415,7 @@ static int auth_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
     if (s.state == BB_AUTH_SENDING)
     {
         // A fast manifold notification may have already moved us to BB_READY before this callback.
-        s.state = BB_WAIT_AUTH;
-        s.state_since_ms = now_ms();
+        set_state(BB_WAIT_AUTH);
     }
     return 0;
 }
@@ -447,14 +424,9 @@ static void send_auth(void)
 {
     uint8_t auth[CAN_BRIDGE_BTOAS_SIZE];
     can_bridge_encode_auth_key(auth, s.passkey, s.bridge_key);
-    s.state = BB_AUTH_SENDING;
-    s.state_since_ms = now_ms();
+    set_state(BB_AUTH_SENDING);
     int rc = ble_gattc_write_flat(s.conn_handle, s.rest_val_handle, auth, sizeof(auth), auth_write_cb, NULL);
-    if (rc != 0)
-    {
-        ESP_LOGW(TAG, "auth write rc=%d", rc);
-        ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-    }
+    if (rc != 0) terminate_rc("auth write", rc);
 }
 
 static int cccd_write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr,
@@ -462,8 +434,7 @@ static int cccd_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
 {
     (void)attr;
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
+    if (conn_handle != s.conn_handle) return 0;
     if (error->status != 0)
     {
         ESP_LOGW(TAG, "CCCD write status=%d", error->status);
@@ -478,22 +449,11 @@ static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
                   const struct ble_gatt_dsc *dsc, void *arg)
 {
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
-    if (!error)
-    {
-        ESP_LOGW(TAG, "descriptor discovery callback with NULL error -> aborting link");
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-        return 0;
-    }
+    if (conn_handle != s.conn_handle) return 0;
+    if (!error) return abort_logged("descriptor discovery", "callback with NULL error");
     if (error->status == 0)
     {
-        if (!dsc)
-        {
-            ESP_LOGW(TAG, "descriptor discovery success with NULL dsc -> aborting link");
-            abort_link(BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
+        if (!dsc) return abort_logged("descriptor discovery", "success with NULL dsc");
         // Accept only the REST CCCD at its expected handle (value handle + 1), first match only. This
         // keeps another characteristic's CCCD from ever overwriting the REST subscription handle.
         if (chr_val_handle == s.rest_val_handle &&
@@ -504,51 +464,32 @@ static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
     }
     else if (error->status == BLE_HS_EDONE)
     {
-        if (!s.cccd_handle)
-        {
-            ESP_LOGW(TAG, "REST CCCD not found");
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            return 0;
-        }
-        s.state = BB_SUBSCRIBING;
-        s.state_since_ms = now_ms();
+        if (!s.cccd_handle) return terminate_not_found("REST CCCD");
+        set_state(BB_SUBSCRIBING);
         static const uint8_t enable_notify[2] = {0x01, 0x00};
         int rc = ble_gattc_write_flat(s.conn_handle, s.cccd_handle, enable_notify, sizeof(enable_notify),
                                       cccd_write_cb, NULL);
-        if (rc != 0)
-        {
-            ESP_LOGW(TAG, "CCCD write rc=%d", rc);
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        }
+        if (rc != 0) terminate_rc("CCCD write", rc);
     }
     else
-    {
-        ESP_LOGW(TAG, "descriptor discovery failed status=%d -> aborting link", error->status);
-        abort_link(BLE_ERR_REM_USER_CONN_TERM);
-    }
+        abort_status("descriptor", error->status);
     return 0;
 }
 
 static void start_disc_svc(void)
 {
-    s.state = BB_DISC_SVC;
-    s.state_since_ms = now_ms();
+    set_state(BB_DISC_SVC);
     s.svc_start = s.svc_end = 0;
     s.rest_val_handle = s.cccd_handle = 0;
     int rc = ble_gattc_disc_svc_by_uuid(s.conn_handle, &OASMAN_SVC_UUID.u, svc_cb, NULL);
-    if (rc != 0)
-    {
-        ESP_LOGW(TAG, "service discovery rc=%d", rc);
-        ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-    }
+    if (rc != 0) terminate_rc("service discovery", rc);
 }
 
 static int write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
 {
     (void)attr;
     (void)arg;
-    if (conn_handle != s.conn_handle)
-        return 0;
+    if (conn_handle != s.conn_handle) return 0;
     s.write_busy = false;
     if (error->status != 0)
     {
