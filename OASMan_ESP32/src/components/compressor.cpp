@@ -1,4 +1,5 @@
 #include "compressor.h"
+#include "compressor_freeze.h"
 #include "airSuspensionUtil.h"
 
 Compressor::Compressor() {}
@@ -60,7 +61,7 @@ float Compressor::readTankPressureNow()
 
 bool Compressor::isFrozen()
 {
-    return (millis() < this->pauseExecutionUntilTime);
+    return compressorFreezeActive((uint32_t)millis(), (uint32_t)this->pauseExecutionUntilTime);
 }
 
 bool Compressor::isOn()
@@ -102,12 +103,10 @@ void Compressor::pauseForVent(uint32_t ms)
 {
     // Uses the existing freeze window: loop() closes the trigger and returns while frozen.
     // Extend only when the remaining frozen time is shorter than the requested pause
-    // (wrap-safe subtraction form, not an addition-based deadline comparison).
-    const unsigned long now = millis();
-    if (this->pauseExecutionUntilTime == ULONG_MAX)
-        return; // manual disable sentinel: never replace with a finite pause
-    if ((int32_t)(this->pauseExecutionUntilTime - now) < (int32_t)ms)
-        this->pauseExecutionUntilTime = now + ms;
+    // (wrap-safe subtraction form, not an addition-based deadline comparison). The manual
+    // disable sentinel is preserved.
+    const uint32_t now = (uint32_t)millis();
+    this->pauseExecutionUntilTime = compressorExtendFreeze(now, (uint32_t)this->pauseExecutionUntilTime, ms);
 }
 
 void Compressor::updateFreezeTimer(unsigned long curTime)
@@ -166,7 +165,9 @@ void Compressor::loop()
             if (changeOverLastTimeframe < 1.75f && changeOverLastTimeframe >= 0)
             {
                 // compressor is deemed frozen, tell it to pause execution until set time in the future
-                this->pauseExecutionUntilTime = curTime + FREEZE_TIME_PAUSE_MS;
+                // (shared ULONG_MAX-respecting helper: manual disable cannot be overwritten)
+                this->pauseExecutionUntilTime =
+                    compressorExtendFreeze((uint32_t)curTime, (uint32_t)this->pauseExecutionUntilTime, FREEZE_TIME_PAUSE_MS);
             }
 
             this->updateFreezeTimer(curTime);

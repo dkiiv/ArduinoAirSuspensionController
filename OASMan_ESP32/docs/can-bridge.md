@@ -220,6 +220,20 @@ with `awake=0` (car asleep) returns false even with phone/ACC once the motion la
 is not "in use": the height-hold controller (`docs/height-hold.md`) and the compressor do nothing while
 OFF (leaks are noted only) and resume when ON. Legacy pressure-mode `maintainPressure()` uses the same gate.
 
+## Wireless controller safety gating and orphaned drive code (consolidation decisions)
+
+- **Stock Wireless controller Presets actuate ungated, exactly as on `main`.** Consolidation
+  reverted the controller UI to stock `main`; the Drive/Manual controller-side gates were removed
+  with the UI rewrite. This is not a regression versus `main`, but the manifold interlock /
+  height-hold remains active: `isVehicleInUse()` / OFF and CAUTION gating, the height-hold
+  controller, manifold motion interlock and valve/height guards still run in the manifold
+  firmware. Do not read the controller UI as preserving the removed Drive/Manual gates.
+- **Orphaned `Wireless_Controller/src/drive/drive_mode.*` + `preset_map.h` are retained
+  (test-locked).** They have no production callers after consolidation, but existing test files
+  cannot be modified or deleted under the current user rule, and 170 of the 193 Wireless host
+  checks cover them. Decision: retain these files and their tests until tests may change; revisit
+  deletion or wiring `DriveMode` into a screen then.
+
 ## Diagnostics
 
 Manifold serial (printed at 1 Hz from the CANREPORT handler in `ble.cpp`):

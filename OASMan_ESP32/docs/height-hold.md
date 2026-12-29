@@ -257,9 +257,11 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   only; flag 0 legacy).
 - `RF presets`: gated on `isVehicleInUse()`. Once a bridge has been seen, RF and sensorless also
   require live CAN parked evidence (awake, valid gear P, valid speed ≤0.2 m/s) instead of the
-  e-brake heuristic. The e-brake debounce is stock `sampleReading()`: `ebrakeOn` only changes when a
-  full batch is unanimous — all LOW (20 samples outside double-lock, 2 in double-lock) to engage,
-  all HIGH to release — and holds its previous value between batches.
+  e-brake heuristic. The e-brake debounce (HEAD, `components/ebrake_debounce.h`) counts
+  consecutive LOW samples: `ebrakeOn` engages only after `ebrakeSampleSize` consecutive LOW reads
+  (20 samples outside double-lock, 2 in `AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE`) and releases on the
+  first HIGH, which resets the count to 0. A single LOW never engages; it is not the stock
+  `sampleReading()` unanimous-batch averaging rule.
 - `task_heightHold` (`tasks.cpp`): `heightHoldLoop()` every 200 ms; `s_logic` mutex-protected
   (`heightHoldSetup()` creates it before tasks start).
 
@@ -269,7 +271,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
   decision checks, **8/8** profile-index bounds checks, **28/28** vehicle-status block checks,
   **53/53** stance-rule checks, **25/25** motion-interlock checks, **17/17** auth-throttle checks and **55/55** web-controller
-  compat checks:
+  compat checks (existing `run_tests.sh` is frozen); new e-brake debounce and compressor
+  freeze-window sentinel/wrap checks run from `test/run_new_tests.sh`:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; stance end/preset-load ignoreTwist sync; driving hold; min-ride floor; above-target venting;
   activity/cooldown; CAN loss caution; min-ride safe air-up-only goals (low preset/twist/caution);

@@ -173,11 +173,11 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
         // Length guard before ANY cast/field read (cmd needs 2 bytes).
         if (!btNotifyRestLengthOk(length))
             return;
-        timeoutMS = millis() + 5000;
         BTOasPacket *pkt = (BTOasPacket *)pData;
         log_i("Rest packet received: %i", pkt->cmd);
         if (pkt->cmd == AUTHPACKET && btNotifyAuthLengthOk(length))
         {
+            timeoutMS = millis() + 5000;
             log_i("Auth packet received");
             authenticationResult = ((AuthPacket *)pkt)->getBleAuthResult();
             log_i("Auth result: %i", authenticationResult);
@@ -196,6 +196,7 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
                 const int profileIdx = profile->getProfile();
                 if (!profileIndexValid(profileIdx, MAX_PROFILE_COUNT))
                     break; // never index profilePressures[] out of range
+                timeoutMS = millis() + 5000;
 
                 profilePressures[profileIdx][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
                 profilePressures[profileIdx][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
@@ -208,12 +209,14 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             case GETCONFIGVALUES:
                 if (!btNotifyFullPacketLengthOk(length))
                     break;
+                timeoutMS = millis() + 5000;
                 memcpy(util_configValues.args, pkt->args, sizeof(BTOasPacket::args));
                 *util_configValues._setValues() = true;
                 break;
             case UPDATESTATUSREQUEST:
                 if (!btNotifyFullPacketLengthOk(length))
                     break;
+                timeoutMS = millis() + 5000;
                 memcpy(util_statusRequestPacket.args, pkt->args, sizeof(BTOasPacket::args));
                 util_statusRequestPacket._setStatus = true;
                 break;
@@ -579,14 +582,24 @@ void ble_loop()
 #endif
             success = pRemoteChar_Rest->writeValue(packet.tx(), BTOAS_PACKET_SIZE, true);
             log_i("Sent rest packet!");
+            if (!success)
+            {
+                // Keep the packet queued so the change is retried next loop.
+                sendRestPacket(&packet);
+            }
         }
 
         unsigned int valveControlValue = getValveControlValue();
         if (previousValveInt != valveControlValue)
         {
-            success = success && pRemoteChar_ValveControl->writeValue((uint8_t *)&valveControlValue, 4, true);
-            previousValveInt = valveControlValue;
-            log_i("Sent valve packet!");
+            // Attempt independently of the REST write; retry until it succeeds.
+            bool valveWrite = pRemoteChar_ValveControl->writeValue((uint8_t *)&valveControlValue, 4, true);
+            if (valveWrite)
+            {
+                previousValveInt = valveControlValue;
+                log_i("Sent valve packet!");
+            }
+            success = success && valveWrite;
         }
 
         if (!success)

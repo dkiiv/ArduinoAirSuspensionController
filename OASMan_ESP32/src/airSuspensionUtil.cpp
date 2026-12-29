@@ -8,6 +8,7 @@
 #include "stance.h"
 #include "components/in_use_logic.h"
 #include "components/profile_index.h"
+#include "components/ebrake_debounce.h"
 #pragma region variables
 
 static void loadProfileAirOut(); // internal air-out command (defined near loadProfileAirUp)
@@ -147,8 +148,10 @@ void ebrakeWireLoop()
     bool previousReading = ebrakeOn;
     // Engage after ebrakeSampleSize consecutive LOW samples; release on the first HIGH.
     // Do not use sampleReading() here: its boolean average treats a single LOW in the window as true.
-    ebrakeCounter = ebrakeWire->digitalRead() == LOW ? (ebrakeCounter < ebrakeSampleSize ? ebrakeCounter + 1 : ebrakeSampleSize) : 0;
-    ebrakeOn = ebrakeCounter >= ebrakeSampleSize;
+    EbrakeDebounceState ebrakeState =
+        ebrakeDebounceStep(ebrakeCounter, ebrakeWire->digitalRead() == LOW, ebrakeSampleSize);
+    ebrakeCounter = ebrakeState.counter;
+    ebrakeOn = ebrakeState.on;
 
 #if ENABLE_AIR_OUT_ON_SHUTOFF
 #if AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE

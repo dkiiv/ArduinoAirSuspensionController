@@ -5,6 +5,7 @@
 #include <MotionInterlock.h>
 #include "../vehicleSignals.h"
 #include "auth_throttle.h"
+#include "auth_gates.h"
 #include "../heightHold.h"
 #include "../stance.h"
 #include "../components/profile_index.h"
@@ -135,6 +136,9 @@ void addAuthed(hci_con_handle_t conn_id)
 }
 static void releaseBleHeldValves(hci_con_handle_t conn_id);
 static AuthThrottle s_authThrottle;
+// Last successful WAITING-auth time per handle (millis()); UPDATEKEY requires a
+// fresh entry for the same handle (see auth_gates.h / UPDATEKEY_FRESH_AUTH_WINDOW_MS).
+static std::map<hci_con_handle_t, uint32_t> lastWaitingAuthMs;
 void addCanBridge(hci_con_handle_t conn_id)
 {
     // A UI handle that re-authenticates as the bridge keeps no actuation rights: release what it held.
@@ -203,6 +207,7 @@ void checkConnectedClients()
 
 void removeAuthed(hci_con_handle_t conn_id)
 {
+    lastWaitingAuthMs.erase(conn_id); // UPDATEKEY freshness must not survive a disconnect
     auto index = std::find(authedClients.begin(), authedClients.end(), conn_id);
     while (index != authedClients.end())
     {
@@ -357,6 +362,21 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             rxRestPacket.cmd != BTOasIdentifier::AUTHPACKET &&
             rxRestPacket.cmd != BTOasIdentifier::STARTWEB)
             rxRestPacket.dump();
+        // WAITING-auth throttle BEFORE any packet handling: a throttled auth must
+        // not reach runReceivedPacket (which handles UPDATEKEY) first, and the
+        // attempt must not be counted (so the lock is not extended).
+        if (rxRestPacket.cmd == BTOasIdentifier::AUTHPACKET &&
+            ((AuthPacket *)&rxRestPacket)->getBleAuthResult() == AuthResult::AUTHRESULT_WAITING &&
+            !s_authThrottle.isAllowed(con_handle, (uint32_t)millis()))
+        {
+            AuthPacket *throttledAp = ((AuthPacket *)&rxRestPacket);
+            dropAuthPrivileges(con_handle);
+            throttledAp->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
+            Serial.printf("Auth ignored: throttled on handle %i\n", con_handle);
+            can_bridge_scrub_auth_response(rxRestPacket.tx());
+            packetMover::sendRestPacket(throttledAp, con_handle);
+            return 0;
+        }
         if (isAuthed(con_handle))
         {
             runReceivedPacket(con_handle, &rxRestPacket);
@@ -368,17 +388,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             AuthPacket *ap = ((AuthPacket *)&rxRestPacket);
             if (ap->getBleAuthResult() == AuthResult::AUTHRESULT_WAITING)
             {
-                // AUTH REQUEST: brute-force throttle first. While locked, the passkey/key are
-                // not checked and the attempt is not counted (so the lock is not extended).
-                if (!s_authThrottle.isAllowed(con_handle, (uint32_t)millis()))
-                {
-                    dropAuthPrivileges(con_handle);
-                    ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
-                    Serial.printf("Auth ignored: throttled on handle %i\n", con_handle);
-                    can_bridge_scrub_auth_response(rxRestPacket.tx());
-                    packetMover::sendRestPacket(ap, con_handle);
-                    return 0;
-                }
+                // Throttle already enforced above (before runReceivedPacket).
                 if (ap->getBlePasskey() == getblePasskey())
                 {
 #if ENABLE_CAN_BRIDGE
@@ -414,6 +424,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                     else
                     {
                         s_authThrottle.recordSuccess(con_handle, (uint32_t)millis());
+                        lastWaitingAuthMs[con_handle] = (uint32_t)millis(); // fresh proof for UPDATEKEY
                         ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
                         addAuthed(con_handle);
                         if (wantsBridge)
@@ -432,10 +443,24 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                         }
                     }
 #else
-                    // Optional CAN-bridge feature disabled: normal upstream UI auth only.
-                    s_authThrottle.recordSuccess(con_handle, (uint32_t)millis());
-                    ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
-                    addAuthed(con_handle);
+                    // CAN-bridge feature disabled: UI-role auth only. A bridge-role
+                    // auth fails closed (same rejection as a bad passkey) instead of
+                    // silently becoming a plain UI client whose CANREPORTs drop.
+                    if (!bridgeRoleAuthAllowedWhenBridgeDisabled(
+                            rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i))
+                    {
+                        dropAuthPrivileges(con_handle);
+                        s_authThrottle.recordFailure(con_handle, (uint32_t)millis());
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
+                        Serial.println("CAN bridge auth rejected: ENABLE_CAN_BRIDGE is disabled");
+                    }
+                    else
+                    {
+                        s_authThrottle.recordSuccess(con_handle, (uint32_t)millis());
+                        lastWaitingAuthMs[con_handle] = (uint32_t)millis(); // fresh proof for UPDATEKEY
+                        ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
+                        addAuthed(con_handle);
+                    }
 #endif
                 }
                 else
@@ -1020,13 +1045,22 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
     case BTOasIdentifier::AUTHPACKET:
         if (((AuthPacket *)packet)->getBleAuthResult() == AuthResult::AUTHRESULT_UPDATEKEY)
         {
-            // Passkey changes are rate-limited (and blocked while auth-locked) so a captured
-            // handle cannot rotate the passkey at will.
-            if (s_authThrottle.updateKeyAllowed(con_handle, (uint32_t)millis()) &&
+            // Passkey rotation requires BOTH: the rate limit (and not auth-locked)
+            // AND a fresh proof of the old passkey -- a successful WAITING auth
+            // on THIS handle within UPDATEKEY_FRESH_AUTH_WINDOW_MS. A live
+            // authenticated session alone (e.g. stolen/shared) must not suffice.
+            auto freshAuth = lastWaitingAuthMs.find(con_handle);
+            const bool freshProof = freshAuth != lastWaitingAuthMs.end() &&
+                updateKeyFreshAuthAllowed(true, freshAuth->second, (uint32_t)millis());
+            if (s_authThrottle.updateKeyAllowed(con_handle, (uint32_t)millis()) && freshProof &&
                 ((AuthPacket *)packet)->getBlePasskey() != getblePasskey())
             {
                 s_authThrottle.recordUpdateKey(con_handle, (uint32_t)millis());
                 setblePasskey(((AuthPacket *)packet)->getBlePasskey());
+            }
+            else if (!freshProof)
+            {
+                Serial.printf("UPDATEKEY rejected on handle %i: no fresh WAITING auth\n", con_handle);
             }
         }
         break;

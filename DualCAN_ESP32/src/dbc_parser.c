@@ -16,7 +16,9 @@ static int find_wanted(const char *name, const char *const *names, int n)
 }
 
 // Parse the value pairs of a VAL_ line (after the signal name):  1 "DI_GEAR_P" 0 "INVALID" ;
-static void parse_val_pairs(char *p, dbc_signal_t *sig)
+// Returns 0 on success, -1 when the signal's VAL_ table exceeds DBC_VAL_MAX (explicit error
+// instead of silently dropping entries past the cap).
+static int parse_val_pairs(char *p, dbc_signal_t *sig)
 {
     while (*p)
     {
@@ -54,23 +56,24 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
         else
             raw = (uint64_t)v;
 
-        { // search the untruncated text: a long "..._SNA" label must still mark SNA
+        { // search the untruncated text, case-insensitively: "sna"/"Sna" mark SNA just like "SNA"
             bool sna = false;
             for (const char *z = text_start; z + 3 <= q; z++)
-                if (z[0] == 'S' && z[1] == 'N' && z[2] == 'A') { sna = true; break; }
+                if (toupper((unsigned char)z[0]) == 'S' && toupper((unsigned char)z[1]) == 'N' &&
+                    toupper((unsigned char)z[2]) == 'A') { sna = true; break; }
             // First SNA wins: a signal with two SNA texts must keep rejecting the
             // first raw value, not silently drop it for the later one.
             if (sna && sig->sna_raw == SIGNAL_NO_SNA)
                 sig->sna_raw = raw;
         }
-        if (sig->val_count < DBC_VAL_MAX)
-        {
-            sig->val_raw[sig->val_count] = raw;
-            strncpy(sig->val_text[sig->val_count], text, DBC_VAL_TEXT_MAX - 1);
-            sig->val_text[sig->val_count][DBC_VAL_TEXT_MAX - 1] = '\0';
-            sig->val_count++;
-        }
+        if (sig->val_count >= DBC_VAL_MAX)
+            return -1; // caller reports the cap; never silently truncate the VAL_ table
+        sig->val_raw[sig->val_count] = raw;
+        strncpy(sig->val_text[sig->val_count], text, DBC_VAL_TEXT_MAX - 1);
+        sig->val_text[sig->val_count][DBC_VAL_TEXT_MAX - 1] = '\0';
+        sig->val_count++;
     }
+    return 0;
 }
 
 int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_signal_t *out, char *err,
@@ -236,7 +239,14 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
                             fclose(f);
                             return -1;
                         }
-                        parse_val_pairs(p, &out[i]);
+                        if (parse_val_pairs(p, &out[i]) != 0)
+                        {
+                            if (err && errlen)
+                                snprintf(err, errlen, "VAL_ table for %s exceeds DBC_VAL_MAX (%d) entries", name,
+                                         DBC_VAL_MAX);
+                            fclose(f);
+                            return -1;
+                        }
                         break;
                     }
                 }
