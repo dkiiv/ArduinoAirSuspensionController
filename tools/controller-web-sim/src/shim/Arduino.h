@@ -16,6 +16,17 @@ using String = std::string;
 unsigned long millis();
 void delay(unsigned long ms);
 
+// Minimal Serial/HEX surface for the real ESP32_SHARED_LIBS/src/BTOas.cpp dump() helper.
+#define DEC 10
+#define HEX 16
+struct SimSerial
+{
+    template <typename T>
+    void print(T, int = DEC) {}
+    void println(const char *) {}
+};
+inline SimSerial Serial;
+
 // Arduino String helpers used by the settings/screen code.
 inline char *itoa(int value, char *buf, int base) {
     if (base == 16)

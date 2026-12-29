@@ -55,8 +55,8 @@ DEFS=(
   -DOFFICIAL_RELEASE  # the release firmware build: lv_conf drops the sysmon FPS overlay
 )
 COMMON_FLAGS="${DEFS[*]} ${INCS[*]}"
-CFLAGS_C="-O2 -std=gnu11 -w"
-CXXFLAGS_CXX="-O2 -std=gnu++17 -fno-exceptions -fno-rtti -w"
+CFLAGS_C="-Oz -flto -std=gnu11 -w"
+CXXFLAGS_CXX="-Oz -flto -std=gnu++17 -fno-exceptions -fno-rtti -w"
 
 # --- sources ---------------------------------------------------------------
 # LVGL core for the software renderer + default theme + label/obj widgets + montserrat fonts.
@@ -75,6 +75,7 @@ REAL_SRC=(
   "$WC/src/ui/components/option.cpp"
   "$WC/src/ui/components/radioOption.cpp"
   "$WC/src/drive/drive_mode.cpp"
+  "$ROOT/ESP32_SHARED_LIBS/src/BTOas.cpp"
   "$WC/src/ui/fonts/font_mont_30.c"
   "$WC/src/ui/fonts/font_mont_20.c"
   "$HERE/src/harness.cpp"
@@ -84,7 +85,7 @@ echo "LVGL sources: ${#LVGL_SRC[@]}  real UI sources: ${#REAL_SRC[@]}  jobs: $JO
 
 compile_one() {
   local f="$1" is_c="$2" ck o
-  ck="$(printf '%s' "$f" | md5 -q 2>/dev/null || printf '%s' "$f" | md5sum | cut -d' ' -f1)"
+  ck="$(printf '%s' "$f $COMMON_FLAGS $CFLAGS_C $CXXFLAGS_CXX" | md5 -q 2>/dev/null || printf '%s' "$f $COMMON_FLAGS $CFLAGS_C $CXXFLAGS_CXX" | md5sum | cut -d' ' -f1)"
   o="$OBJ/$ck.o"
   if [ -f "$o" ] && [ "$o" -nt "$f" ] && [ "${FORCE:-0}" != "1" ]; then return 0; fi
   if [ "$is_c" = "c" ]; then
@@ -100,14 +101,15 @@ export OBJ COMMON_FLAGS CFLAGS_C CXXFLAGS_CXX
 export FORCE="${FORCE:-0}"
 
 : > "$BUILD/sources.txt"
-for f in "${LVGL_SRC[@]}"; do printf 'c %s\n' "$f" >> "$BUILD/sources.txt"; done
-printf 'cxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\nc %s\nc %s\ncxx %s\n' \
-  "$WC/src/ui/screens/ui_scrDrive.cpp" "$WC/src/ui/screens/ui_scrManual.cpp" \
-  "$WC/src/ui/screens/ui_scrSettings.cpp" "$WC/src/ui/screens/ui_scrSettings_colorpicker.cpp" \
-  "$WC/src/ui/components/option.cpp" "$WC/src/ui/components/radioOption.cpp" \
-  "$WC/src/drive/drive_mode.cpp" \
-  "$WC/src/ui/fonts/font_mont_30.c" "$WC/src/ui/fonts/font_mont_20.c" \
-  "$HERE/src/harness.cpp" >> "$BUILD/sources.txt"
+{
+  for f in "${LVGL_SRC[@]}"; do printf 'c %s\n' "$f"; done
+  for f in "${REAL_SRC[@]}"; do
+    case "$f" in
+      *.c) printf 'c %s\n' "$f" ;;
+      *)   printf 'cxx %s\n' "$f" ;;
+    esac
+  done
+} >> "$BUILD/sources.txt"
 
 # Compile in parallel; each line is "<lang> <path>" (no spaces in these paths).
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
@@ -115,7 +117,7 @@ xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
 # --- link ------------------------------------------------------------------
 EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf,_sim_release_valves,_sim_get_passkey,_sim_set_landscape,_sim_landscape"
 echo "linking dist/sim.js"
-em++ -O2 "$OBJ"/*.o -o "$DIST/sim.js" \
+em++ -Oz -flto "$OBJ"/*.o -o "$DIST/sim.js" \
   -sMODULARIZE=1 -sEXPORT_NAME=createSim -sSINGLE_FILE=1 -sENVIRONMENT=web \
   -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=33554432 -sSTACK_SIZE=1048576 \
   -sFILESYSTEM=0 \
@@ -123,25 +125,26 @@ em++ -O2 "$OBJ"/*.o -o "$DIST/sim.js" \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8
 
 # --- single-file HTML ------------------------------------------------------
-echo "inlining into dist/index.html"
-"$PY" - "$HERE/src/shell.html" "$DIST/sim.js" "$DIST/index.html" <<'EOF'
+inline_html() {
+  "$PY" - "$1" "$2" "$3" "$HERE/src/sim_canvas.js" <<'EOF'
 import sys, pathlib
 shell = pathlib.Path(sys.argv[1]).read_text()
-sim = pathlib.Path(sys.argv[2]).read_text()
-sim = sim.replace('</script', '<\\/script')
-pathlib.Path(sys.argv[3]).write_text(shell.replace('/*__SIM_JS__*/', sim))
+sim = pathlib.Path(sys.argv[2]).read_text().replace('</script', '<\\/script')
+partial = pathlib.Path(sys.argv[4]).read_text()
+html = shell.replace('/*__SIM_CANVAS__*/', partial).replace('/*__SIM_JS__*/', sim)
+for marker in ('/*__SIM_CANVAS__*/', '/*__SIM_JS__*/'):
+    if marker in html:
+        raise SystemExit('unreplaced build marker %s in %s' % (marker, sys.argv[1]))
+pathlib.Path(sys.argv[3]).write_text(html)
 EOF
+}
+echo "inlining into dist/index.html"
+inline_html "$HERE/src/shell.html" "$DIST/sim.js" "$DIST/index.html"
 
 # --- live Web Bluetooth page (same WASM, different shell) -------------------
 if [ -f "$HERE/src/live.html" ]; then
   echo "inlining into dist/live.html"
-  "$PY" - "$HERE/src/live.html" "$DIST/sim.js" "$DIST/live.html" <<'EOF'
-import sys, pathlib
-shell = pathlib.Path(sys.argv[1]).read_text()
-sim = pathlib.Path(sys.argv[2]).read_text()
-sim = sim.replace('</script', '<\\/script')
-pathlib.Path(sys.argv[3]).write_text(shell.replace('/*__SIM_JS__*/', sim))
-EOF
+  inline_html "$HERE/src/live.html" "$DIST/sim.js" "$DIST/live.html"
 fi
 
 # --- refresh the committed docs copy so it cannot go stale ------------------

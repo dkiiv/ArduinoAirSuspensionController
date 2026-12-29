@@ -2,7 +2,7 @@
 // packet decoding mirroring the firmware's ble.cpp notification handlers, the settings screen
 // support stubs, and the Scr base-class implementation.
 // The UI itself is the real firmware code: ui_scrDrive.cpp, ui_scrManual.cpp, ui_scrSettings.cpp,
-// option.cpp, radioOption.cpp, drive_mode.cpp and the Montserrat fonts are compiled unchanged.
+// option.cpp, radioOption.cpp, drive_mode.cpp, BTOas.cpp and the Montserrat fonts.
 #include "lvgl.h"
 
 #include <Arduino.h>
@@ -100,7 +100,6 @@ static uint32_t g_settingsClicks = 0;
 static int g_lastAirup = -1, g_lastSave = -1; // last profile index the UI asked the manifold for
 static uint32_t g_airups = 0, g_saves = 0;
 static bool g_compressorOn = false;
-static bool g_auxOn = false;
 static uint32_t g_fakePasskey = BLE_PASSKEY;
 static ConfigValuesPacket g_fakeConfig(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
     (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
@@ -132,7 +131,6 @@ static void carInit()
     memset(car::trim, 0, sizeof(car::trim));
     car::valves = 0;
     g_compressorOn = false;
-    g_auxOn = false;
     g_fakePasskey = BLE_PASSKEY;
     g_fakeConfig = ConfigValuesPacket(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
         (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
@@ -390,10 +388,16 @@ static void fakeManifoldHandle(BTOasPacket *packet)
             memcpy(g_fakeConfig.args, packet->args, sizeof(BTOasPacket::args));
             *g_fakeConfig._setValues() = false;
         }
-        ConfigValuesPacket reply;
-        memcpy(reply.args, g_fakeConfig.args, sizeof(BTOasPacket::args));
-        *reply._setValues() = false;
-        reply.cmd = GETCONFIGVALUES;
+        ConfigValuesPacket reply(false,
+            *g_fakeConfig._bagMaxPressure(), *g_fakeConfig._systemShutoffTimeM(),
+            *g_fakeConfig._compressorOnPSI(), *g_fakeConfig._compressorOffPSI(),
+            *g_fakeConfig._pressureSensorMax(),
+            *g_fakeConfig._rfButtonA(), *g_fakeConfig._rfButtonB(),
+            *g_fakeConfig._rfButtonC(), *g_fakeConfig._rfButtonD(),
+            *g_fakeConfig._AirUpBagStretchTriggerBelowPressure(),
+            *g_fakeConfig._AirUpBagStretchPressure(),
+            *g_fakeConfig._compressorCrankOffset(), *g_fakeConfig._configFlagsBits(),
+            *g_fakeConfig._auxillaryOutputConfig());
         handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
         break;
     }
@@ -473,8 +477,6 @@ static void fakeManifoldHandle(BTOasPacket *packet)
         g_compressorOn = ((CompressorStatusPacket *)packet)->getBoolean();
         break;
     case AUXILLARYOUTPUTCONTROL:
-        g_auxOn = ((AuxillaryOutputControlPacket *)packet)->getBoolean();
-        break;
     case RFCOMMAND:
     case BP32PKT:
     case CALIBRATEHEIGHTSENSORS:
@@ -519,19 +521,12 @@ float getScaleY()
     const int currentHeight = isLandscape() ? getScreenWidth() : getScreenHeight();
     return currentHeight / 320.0f;
 }
-int getBaseWidth() { return 240; }
-int getBaseHeight() { return 320; }
-
 static int g_unitsMode = PSI;
 static uint32_t g_blePasskey = BLE_PASSKEY;
 static uint32_t g_screenDimTimeM = 3;
-static bool g_updateMode = false;
 static String g_wifiSSID, g_wifiPassword;
-static byte g_updateResult = 0;
-static byte g_brightness = 80;
 static byte g_screenRotation = 1; // landscape, matches the 480x320 sim display
 static bool g_autoRotate = false;
-static bool g_wakeOnMovement = false;
 static uint32_t g_themeLight = 0x4C8DFF, g_themeDark = 0x0A0B0D, g_themeMedium = 0x2A3038;
 static bool g_swipeNavigation = false;
 static bool g_showBattery = false;
@@ -563,23 +558,14 @@ void setblePasskey(uint32_t v)
 }
 uint32_t getscreenDimTimeM() { return g_screenDimTimeM; }
 void setscreenDimTimeM(uint32_t v) { g_screenDimTimeM = v; }
-unsigned long getScreenDimTimeMs() { return 60UL * 1000UL * g_screenDimTimeM; }
-bool getupdateMode() { return g_updateMode; }
-void setupdateMode(bool v) { g_updateMode = v; }
 String getwifiSSID() { return g_wifiSSID; }
 void setwifiSSID(String v) { g_wifiSSID = v; }
 String getwifiPassword() { return g_wifiPassword; }
 void setwifiPassword(String v) { g_wifiPassword = v; }
-byte getupdateResult() { return g_updateResult; }
-void setupdateResult(byte v) { g_updateResult = v; }
-byte getbrightness() { return g_brightness; }
-void setbrightness(byte v) { g_brightness = v; }
 byte getscreenRotation() { return g_screenRotation; }
 void setscreenRotation(byte v) { g_screenRotation = v; }
 bool getautoRotate() { return g_autoRotate; }
 void setautoRotate(bool v) { g_autoRotate = v; }
-bool getwakeOnMovement() { return g_wakeOnMovement; }
-void setwakeOnMovement(bool v) { g_wakeOnMovement = v; }
 uint32_t getthemeColorLight() { return g_themeLight; }
 void setthemeColorLight(uint32_t v) { g_themeLight = v; }
 uint32_t getthemeColorMedium() { return g_themeMedium; }
@@ -590,7 +576,6 @@ bool getswipeNavigation() { return g_swipeNavigation; }
 void setswipeNavigation(bool v) { g_swipeNavigation = v; }
 bool getshowBattery() { return g_showBattery; }
 void setshowBattery(bool v) { g_showBattery = v; }
-byte getpresetButtonCount() { return g_presetButtonCount; }
 void setpresetButtonCount(byte v) { g_presetButtonCount = v; }
 int getPresetCount()
 {
@@ -601,48 +586,30 @@ int getPresetCount()
         count = MAX_PROFILE_COUNT;
     return count;
 }
-float getBrightnessFloat() { return g_brightness / 100.0f; }
+
+static const uint32_t kThemeColors[4][3] = {
+    {THEME_COLOR_OCEAN_BLUE_LIGHT, THEME_COLOR_OCEAN_BLUE_MEDIUM, THEME_COLOR_OCEAN_BLUE_DARK},
+    {THEME_COLOR_PLUMP_PURPLE_LIGHT, THEME_COLOR_PLUMP_PURPLE_MEDIUM, THEME_COLOR_PLUMP_PURPLE_DARK},
+    {THEME_COLOR_FOREST_GREEN_LIGHT, THEME_COLOR_FOREST_GREEN_MEDIUM, THEME_COLOR_FOREST_GREEN_DARK},
+    {THEME_COLOR_DESERT_SAND_LIGHT, THEME_COLOR_DESERT_SAND_MEDIUM, THEME_COLOR_DESERT_SAND_DARK},
+};
 
 void applyThemePreset(ThemePreset preset)
 {
-    switch (preset)
-    {
-    case PRESET_PURPLE:
-        setthemeColorLight(THEME_COLOR_PLUMP_PURPLE_LIGHT);
-        setthemeColorMedium(THEME_COLOR_PLUMP_PURPLE_MEDIUM);
-        setthemeColorDark(THEME_COLOR_PLUMP_PURPLE_DARK);
-        break;
-    case PRESET_BLUE:
-        setthemeColorLight(THEME_COLOR_OCEAN_BLUE_LIGHT);
-        setthemeColorMedium(THEME_COLOR_OCEAN_BLUE_MEDIUM);
-        setthemeColorDark(THEME_COLOR_OCEAN_BLUE_DARK);
-        break;
-    case PRESET_GREEN:
-        setthemeColorLight(THEME_COLOR_FOREST_GREEN_LIGHT);
-        setthemeColorMedium(THEME_COLOR_FOREST_GREEN_MEDIUM);
-        setthemeColorDark(THEME_COLOR_FOREST_GREEN_DARK);
-        break;
-    case PRESET_DESERT_SAND:
-        setthemeColorLight(THEME_COLOR_DESERT_SAND_LIGHT);
-        setthemeColorMedium(THEME_COLOR_DESERT_SAND_MEDIUM);
-        setthemeColorDark(THEME_COLOR_DESERT_SAND_DARK);
-        break;
-    case PRESET_CUSTOM:
-    default:
-        break;
-    }
+    if (preset < PRESET_BLUE || preset > PRESET_DESERT_SAND)
+        return;
+    const uint32_t *c = kThemeColors[preset];
+    setthemeColorLight(c[0]);
+    setthemeColorMedium(c[1]);
+    setthemeColorDark(c[2]);
 }
 
 int getCurrentThemePreset()
 {
-    if (g_themeLight == THEME_COLOR_PLUMP_PURPLE_LIGHT && g_themeMedium == THEME_COLOR_PLUMP_PURPLE_MEDIUM && g_themeDark == THEME_COLOR_PLUMP_PURPLE_DARK)
-        return PRESET_PURPLE;
-    if (g_themeLight == THEME_COLOR_OCEAN_BLUE_LIGHT && g_themeMedium == THEME_COLOR_OCEAN_BLUE_MEDIUM && g_themeDark == THEME_COLOR_OCEAN_BLUE_DARK)
-        return PRESET_BLUE;
-    if (g_themeLight == THEME_COLOR_FOREST_GREEN_LIGHT && g_themeMedium == THEME_COLOR_FOREST_GREEN_MEDIUM && g_themeDark == THEME_COLOR_FOREST_GREEN_DARK)
-        return PRESET_GREEN;
-    if (g_themeLight == THEME_COLOR_DESERT_SAND_LIGHT && g_themeMedium == THEME_COLOR_DESERT_SAND_MEDIUM && g_themeDark == THEME_COLOR_DESERT_SAND_DARK)
-        return PRESET_DESERT_SAND;
+    for (int i = PRESET_BLUE; i <= PRESET_DESERT_SAND; i++)
+        if (g_themeLight == kThemeColors[i][0] && g_themeMedium == kThemeColors[i][1] &&
+            g_themeDark == kThemeColors[i][2])
+            return i;
     return PRESET_CUSTOM;
 }
 
@@ -659,13 +626,7 @@ void showDialog(const char *text, lv_color_t, unsigned long)
 {
     setToast(text, 2500);
 }
-void dialogLoop() {}
 
-void requestPreset()
-{
-    PresetPacket pkt(currentPreset - 1, 0, 0, 0, 0);
-    sendRestPacket(&pkt);
-}
 void sendConfigValuesPacket(bool saveToManifold)
 {
     *util_configValues._setValues() = saveToManifold;
@@ -844,7 +805,6 @@ void ta_event_cb(lv_event_t *e)
         closeKeyboard();
     }
 }
-bool isKeyboardHidden() { return kb == nullptr; }
 void slider_event_cb(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
@@ -891,7 +851,6 @@ void slider_event_cb(lv_event_t *e)
 }
 
 // ───────────────────────────── valve control ─────────────────────────────
-unsigned int getValveControlValue() { return (unsigned int)g_valveBits; }
 void setValveBit(int bit)
 {
     if (bit < 0 || bit >= 8)
@@ -934,14 +893,7 @@ char *getBatteryVoltageString()
     static char buf[16] = "USB 5.0V";
     return buf;
 }
-bool isBatteryCharging() { return false; }
 void set_brightness(float) {}
-void waveshare_init() {}
-void waveshare_loop() {}
-void loadCustomImagesFromSpiffs() {}
-bool customCarHasImages() { return false; }
-bool customCarSaveCar(const uint8_t *, size_t, uint16_t, uint16_t) { return false; }
-bool customCarSaveWheels(const uint8_t *, size_t, uint16_t, uint16_t) { return false; }
 void customCarClear() {}
 bool serialImageUploadRun() { return false; }
 
@@ -1073,7 +1025,6 @@ void Scr::cleanup()
     this->alert = nullptr;
 }
 void Scr::updatePressureValues() {}
-void resetTouchInputFrame() {}
 
 // ───────────────────────────── screens / navigation (mirrors ui.cpp) ─────────────────────────────
 static lv_obj_t *driveScreen = nullptr;

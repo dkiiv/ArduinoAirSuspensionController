@@ -84,9 +84,7 @@
   var noticeEl = document.getElementById('notice');
   var stageEl = document.querySelector('.stage');
 
-  var mod = null, lastGen = -1, lastT = 0;
-  var touchDown = false, releaseAt = 0, lastX = 0, lastY = 0;
-  var lastToast = '';
+/*__SIM_CANVAS__*/
 
   var st = {
     device: null, server: null, service: null,
@@ -172,21 +170,6 @@
   }
   window.addEventListener('resize', fitCanvas);
 
-  function paint() {
-    var ptr = mod._sim_fb_ptr();
-    var u8 = mod.HEAPU8;
-    var src = new Uint16Array(u8.buffer, ptr, W * H);
-    var d = img.data;
-    for (var i = 0, o = 0; i < W * H; i++, o += 4) {
-      var v = src[i];
-      d[o] = ((v >> 11) & 31) * 255 / 31 | 0;
-      d[o + 1] = ((v >> 5) & 63) * 255 / 63 | 0;
-      d[o + 2] = (v & 31) * 255 / 31 | 0;
-      d[o + 3] = 255;
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-
   function syncToast() {
     if (!mod) return;
     var toastMs = mod._sim_toast_ms();
@@ -197,59 +180,8 @@
       toastEl.classList.remove('show'); lastToast = '';
     }
   }
-
-  var lastStepAt = 0, errorLogged = false;
-  function step(t) {
-    if (!mod) return;
-    if (t - lastStepAt < 8) return;
-    lastStepAt = t;
-    try {
-      var dt = lastT ? Math.min(100, t - lastT) : 16;
-      lastT = t;
-      if (touchDown && releaseAt && t >= releaseAt) {
-        mod._sim_touch(0, lastX, lastY);
-        touchDown = false; releaseAt = 0;
-      }
-      mod._sim_tick(Math.round(dt));
-      var gen = mod._sim_frame_gen();
-      if (gen !== lastGen) { lastGen = gen; paint(); }
-      syncToast();
-    } catch (e) {
-      if (!errorLogged) { errorLogged = true; console.error(e); setStatus('sim error: ' + e, 'err'); }
-    }
-  }
-  function frame(t) { step(t); requestAnimationFrame(frame); }
-  function fallbackTick() {
-    var now = performance.now();
-    if (now - lastStepAt > 60) step(now);
-  }
-
-  function toCanvas(e) {
-    var r = canvas.getBoundingClientRect();
-    return [
-      Math.max(0, Math.min(W - 1, Math.round((e.clientX - r.left) * W / r.width))),
-      Math.max(0, Math.min(H - 1, Math.round((e.clientY - r.top) * H / r.height)))
-    ];
-  }
-  canvas.addEventListener('pointerdown', function (e) {
-    e.preventDefault();
-    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-    var p = toCanvas(e); lastX = p[0]; lastY = p[1];
-    touchDown = true; releaseAt = 0;
-    if (mod) mod._sim_touch(1, lastX, lastY);
-  });
-  canvas.addEventListener('pointermove', function (e) {
-    if (!touchDown) return;
-    var p = toCanvas(e); lastX = p[0]; lastY = p[1];
-    if (mod) mod._sim_touch(1, lastX, lastY);
-  });
-  function endTouch() {
-    if (!touchDown) return;
-    releaseAt = performance.now() + 80;
-  }
-  canvas.addEventListener('pointerup', endTouch);
-  canvas.addEventListener('pointercancel', endTouch);
-  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  function simStepHook() { syncToast(); }
+  function simErrorHook(e) { setStatus('sim error: ' + e, 'err'); }
 
   // Safety: a missed pointerup/cancel (tab hidden, blur, screen off) must not leave a
   // manual valve held. Send touch-up to LVGL, close all valves (0 bitset write) and,
@@ -613,35 +545,17 @@
 
   // ── deterministic test API (same SIM surface as the demo page) ───────────
   window.SIM = {
-    touch: function (x, y, pressed) { if (mod) mod._sim_touch(pressed === undefined ? 1 : (pressed ? 1 : 0), x, y); },
-    state: function () { return mod ? JSON.parse(mod.UTF8ToString(mod._sim_state_json())) : null; },
-    module: function () { return mod; },
+    touch: simTouch,
+    state: simState,
+    module: simModule,
     setPreset: function (idx) { if (mod) mod._sim_set_preset(idx); },
     setPasskey: function (v) { passInput.value = String(v); },
     isConnected: function () { return st.connected; },
     isAuthed: function () { return st.authed; },
     error: function () { return st.error; },
-    advance: function (ms) {
-      if (!mod) return;
-      var n = Math.max(1, Math.round(ms / 16)), dt = Math.round(ms / n);
-      for (var i = 0; i < n; i++) {
-        if (touchDown && releaseAt) {
-          mod._sim_touch(0, lastX, lastY); touchDown = false; releaseAt = 0;
-        }
-        mod._sim_tick(dt);
-        var gen = mod._sim_frame_gen();
-        if (gen !== lastGen) { lastGen = gen; paint(); }
-      }
-      syncToast();
-    },
-    press: function (x, y) {
-      lastX = x; lastY = y; touchDown = true; releaseAt = 0;
-      if (mod) mod._sim_touch(1, x, y);
-    },
-    release: function (x, y) {
-      lastX = x; lastY = y; touchDown = false; releaseAt = 0;
-      if (mod) mod._sim_touch(0, x, y);
-    }
+    advance: advanceSim,
+    press: simPress,
+    release: simRelease
   };
 
   requestAnimationFrame(frame);

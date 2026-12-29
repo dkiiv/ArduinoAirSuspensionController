@@ -2,21 +2,20 @@
 
 Compiles the real controller LVGL UI (`ui_scrDrive.cpp`, `ui_scrManual.cpp`, `ui_scrSettings.cpp`,
 `ui_scrSettings_colorpicker.cpp`, `components/option.cpp`, `radioOption.cpp`, `drive_mode.cpp`,
-`font_mont_30/20.c`, LVGL + `Wireless_Controller/include/lv_conf.h`) to WebAssembly and runs
-it in the browser. There are two shells built from the same WASM:
+`ESP32_SHARED_LIBS/src/BTOas.cpp`, subset `font_mont_30/20.c`, LVGL + `Wireless_Controller/include/lv_conf.h`)
+to WebAssembly and runs it in the browser. Two shells share the same WASM and the inlined
+`src/sim_canvas.js` canvas/touch/SIM partial:
 
 - **`dist/live.html`** (hosted at <https://controller.4xavior.com/>) — a real Web Bluetooth
-  controller for a manifold running this branch's firmware. The LVGL screen is the controller:
-  state-based Drive, Manual valve pills, and the real ESP32 Settings screen.
+  controller for a manifold running this branch's firmware: state-based Drive, Manual valve
+  pills, and the real ESP32 Settings screen.
 - **`dist/index.html`** (hosted at `/test/`) — the fake-car test emulator (speed slider, gear,
-  CAN/link toggles). Same UI rewrite; the fake manifold answers auth/config/preset/status packets
-  so Settings works there too.
-
-The manifests are not modified by this tool.
+  CAN/link toggles). The fake manifold answers auth/config/preset/status packets so Settings
+  works there too.
 
 ## Prerequisites
-- emsdk at `~/emsdk` (script sources `emsdk_env.sh`; needs a modern python3 in PATH, see `build.sh`).
-- LVGL in `Wireless_Controller/.pio/libdeps/controller_ws3p5_release/lvgl` — if missing, run
+- emsdk at `~/emsdk` (sources `emsdk_env.sh`; needs modern python3 in PATH, see `build.sh`).
+- LVGL at `Wireless_Controller/.pio/libdeps/controller_ws3p5_release/lvgl`, or run
   `pio run -e controller_ws3p5_release` in `Wireless_Controller` once.
 
 ## Build and open
@@ -24,6 +23,11 @@ The manifests are not modified by this tool.
     open dist/live.html                         # Web Bluetooth (Chrome/Edge/Bluefy), file:// works
     open dist/index.html                        # fake-car test emulator, file:// works
     CLEAN=1 ./build.sh                          # wipe build/ first
+
+`build.sh` writes `build/sources.txt` from `REAL_SRC` (no second hand-maintained source list),
+compiles/links with `-Oz -flto`, inlines `src/sim_canvas.js` and the single-file WASM
+(`-sSINGLE_FILE=1`, `-sFILESYSTEM=0`) for `file://`, and refreshes the committed
+`docs/controller-ui/index.html` copy from `dist/index.html`.
 
 ## Live page (`dist/live.html`)
 
@@ -54,13 +58,12 @@ The manifests are not modified by this tool.
     `decodeVehicleStatus(args[16..24])` → `getVehicleStatus()`. Staleness is 1 s (same as firmware)
     and the connection state is the real GATT connection.
 - Every UI command (`sendRestPacket`) is forwarded to the REST characteristic; manual valve holds
-  call `setValveBit`/`unsetValveBit`, which writes the 4-byte bitset on press and the cleared
-  bitset on finger-up (and on leaving Manual / closing the screen). Drive stance taps send
-  `STANCECMD` (cmd 41, `args[0]` stance 1 air-out / 2 cheetah / 3 axle-lift, `args[1]` on/off).
-- The page has no fake-car controls. On browsers without Web Bluetooth (Safari/Firefox/iOS) it
-  shows a notice pointing to Chrome/Edge, Bluefy/WebBLE (iOS) or Lemur (Android), and the LVGL UI
-  still renders read-only/offline.
-- Link to the test emulator at `/test/` in the header.
+  call `setValveBit`/`unsetValveBit`, writing the 4-byte bitset on press and a cleared bitset on
+  finger-up (and on leaving Manual / closing the screen). Drive stance taps send `STANCECMD`
+  (cmd 41, `args[0]` stance 1 air-out / 2 cheetah / 3 axle-lift, `args[1]` on/off).
+- The page has no fake-car controls and links to the test emulator at `/test/`; without Web Bluetooth
+  (Safari/Firefox/iOS) a notice points to Chrome/Edge, Bluefy/WebBLE (iOS) or Lemur (Android), and the
+  LVGL UI still renders offline.
 
 ## Real Settings screen (both builds)
 
@@ -68,11 +71,11 @@ The real `ui_scrSettings.cpp` (+ colorpicker, `option.cpp`, `radioOption.cpp`) i
 the WASM. The Drive gear opens it; its Back pill returns to Drive. Back and the section dropdown
 share one top row (Back = left third, dropdown = right two thirds), using the same
 `settingsTopRowGeometry()` numbers in `ui.cpp` (firmware), `harness.cpp` (WASM) and
-`ui_scrSettings.cpp`, in landscape and portrait. Sections: Status, Game
-Controller, Basic settings (maintain height / rise on start / safety mode / key fob / AI data),
-Levelling Mode, Auxillary Output, Units, Screen Settings (dim, preset buttons, theme presets and
-custom color picker), Config (bag max, passkey, shutoff, compressor on/off PSI, sensor rating,
-bag stretch, crank offset, RF buttons), Wifi / Update.
+`ui_scrSettings.cpp`, in landscape and portrait. Sections: Status, Game Controller, Basic
+settings (maintain height / rise on start / safety mode / key fob / AI data), Levelling Mode,
+Auxillary Output, Units, Screen Settings (dim, preset buttons, theme presets and custom color
+picker), Config (bag max, passkey, shutoff, compressor on/off PSI, sensor rating, bag stretch,
+crank offset, RF buttons), Wifi / Update.
 
 - **Live behaviour via cmd 21**: every config toggle/slider/text field edits
   `util_configValues` and sends `GETCONFIGVALUES` with `args[15]=1`; the device echo updates the
@@ -90,33 +93,32 @@ bag stretch, crank offset, RF buttons), Wifi / Update.
   to NVS. The Bluetooth Passkey field sends `AUTHPACKET` with `UPDATEKEY` (cmd 22) as the
   firmware does; in the live page it also updates the browser's passkey input + localStorage
   (`OAS_BLE_PASSKEY_CHANGED`), while the test emulator has no connect input to sync.
-- `build.sh` refreshes the committed `docs/controller-ui/index.html` copy from `dist/index.html`
-  so the docs demo cannot go stale.
-- The toast is HTML (LVGL has no toast); `SIM.advance(ms)` in the console pumps simulated time.
-- The text fields use LVGL's on-screen keyboard; sliders use the real slider event handler.
+- The toast is HTML (LVGL has no toast); `SIM.advance(ms)` pumps simulated time. Text fields use
+  LVGL's on-screen keyboard; sliders use the real slider event handler.
 
 ## State / test API
 
 `SIM.state()` returns a JSON snapshot: transport (`fake`/`live`), linked, ble, auth (0 waiting /
 1 success / 2 fail), gear, mph, stance, preset, screen (`drive`/`manual`/`settings`), lastAirup,
-lastSave, valves bitset, preset pressures, config values and status text. `SIM.touch(x,y,pressed)`
-/ `SIM.press` / `SIM.release` / `SIM.advance(ms)` drive the canvas and simulated clock.
+lastSave, valves, preset pressures, config values and status text. `SIM.touch(x,y,pressed)` /
+`SIM.press` / `SIM.release` / `SIM.advance(ms)` drive the canvas and simulated clock.
 The WASM exports `sim_init`, `sim_tick`, `sim_touch`, `sim_set_mode(live)`,
 `sim_set_ble_connected`, `sim_ble_rx_buf`, `sim_ble_rx(kind, ptr, len)` (kind 0 REST, 1 status)
 plus the fake-car setters (`sim_set_linked`, `sim_set_can`, `sim_set_gear`, `sim_set_speed`,
 `sim_set_preset`) used only by the test emulator. The live shell implements
 `window.OAS_BLE_SEND(kind, bytes)` (kind 0 REST packet, kind 1 valve bitset).
 
-## What is shimmed
+## What is real vs shimmed
 
-- ESP32/BLE HAL in `src/shim/`: `device_lib_exports.h`, `Arduino.h`, `BTOas.h` (the real packet
-  enum/classes with `BTOas.cpp` inlined and the same 104-byte layout), `bt/ble.h`,
-  `NimBLEDevice.h`, `directdownload.h` (Wi-Fi/ESP no-ops), `ui/ui.h`, `ui/components/Scr.h`
-  (real msgbox-based `showMsgBox` in `harness.cpp`), `option.h`/`radioOption.h` (same API as the
-  firmware), `utils/util.h` (controller preference getters/setters, theme colours, scaling,
-  keyboard/slider handlers), `waveshare/*`, `Preferences.h`/`SPIFFS.h` (empty).
-- `src/harness.cpp`: LVGL port, fake car, fake manifold, live transport bridge and notification
+- **Real, compiled unchanged**: the UI screens/components above, `drive_mode.cpp`,
+  `ESP32_SHARED_LIBS/src/BTOas.cpp` with the real `BTOas.h` packet classes/enums and 104-byte
+  wire layout, and the real `utils/util.h`, `ui/components/Scr.h`, `option.h`, `radioOption.h`
+  declarations (only the LVGL-facing implementations live in `harness.cpp`).
+- **Minimal HAL shims in `src/shim/`**: `Arduino.h` (no-op `Serial`/`HEX` for
+  `BTOasPacket::dump()`), `bt/ble.h`, `NimBLEDevice.h`, `directdownload.h`, `device_lib_exports.h`,
+  `ui/ui.h`, `navbar.h`/`statusbar.h`, `alert.h`, `touch_lib.h`, `waveshare/*`, `Preferences.h`/`SPIFFS.h`.
+- **`src/harness.cpp`**: LVGL port, fake car/manifold, live transport bridge and notification
   decoder, controller preference emulation, `Scr` base class, `Option` keyboard/slider handlers.
-- Fake car: presets 0 = air out (manifold internal only), 1 = Low, 2 = Medium, 3 = High,
+- **Fake car**: presets 0 = air out (manifold internal only), 1 = Low, 2 = Medium, 3 = High,
   4 = spare; heights 35/50/66 %, stances from the real `stance_logic.h`, manual valve bits,
   CAN-bridge and link toggles. The drive screen's keys only ever load/save profile 1/2/3.
