@@ -62,7 +62,7 @@ bool heightHoldEnabled()
 #if ENABLE_CAN_BRIDGE
     return getheightSensorMode() && getmaintainPressure() && !getsafetyMode();
 #else
-    return false; // CAN bridge/height-hold feature is optional and compiled out
+    return false; // CAN bridge/height-hold feature is optional and runtime-disabled
 #endif
 }
 

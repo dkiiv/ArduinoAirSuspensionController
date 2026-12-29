@@ -55,7 +55,7 @@ host-side packet round-trips through the real `BTOas.cpp` packers/accessors and 
   name, 4-byte valve bitset, packet-id disjointness, auth-reply secret scrubbing.
 - `Wireless_Controller/test/run_tests.sh` — 161/161 checks pass.
 - Firmware build: `cd OASMan_ESP32 && version_num=test release_tag_name=build-local pio run -e manifold_v4_release`
-  — SUCCESS (RAM 34.8%, flash 76.3%).
+  — SUCCESS (RAM 34.8%, flash 76.4%).
 
 ## Residual risks / untested
 

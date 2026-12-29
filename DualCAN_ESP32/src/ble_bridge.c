@@ -359,8 +359,14 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
         s.state = BB_DISC_CCCD;
         s.state_since_ms = now_ms();
         s.cccd_handle = 0;
-        // NimBLE starts descriptor discovery at start_handle + 1 and reports start_handle as chr_val_handle.
-        int rc = ble_gattc_disc_all_dscs(s.conn_handle, s.rest_val_handle, s.svc_end, dsc_cb, NULL);
+        // Restrict descriptor discovery to the REST characteristic's descriptor range. NimBLE starts at
+        // start_handle + 1 and reports start_handle as chr_val_handle for every descriptor, so scanning
+        // to svc_end made chr_val_handle == rest_val_handle match every CCCD in the service (the valve
+        // CCCD overwrote the REST one) and crossed a 128-bit characteristic value handle (BTstack/NimBLE
+        // can then use 128-bit FIND_INFO, making ble_uuid_u16 return 0). The manifold layout puts the
+        // REST CCCD at rest_val_handle + 1 (0x000d for REST value 0x000c).
+        int rc = ble_gattc_disc_all_dscs(s.conn_handle, s.rest_val_handle, (uint16_t)(s.rest_val_handle + 1),
+                                         dsc_cb, NULL);
         if (rc != 0)
         {
             ESP_LOGW(TAG, "descriptor discovery rc=%d", rc);
@@ -431,9 +437,12 @@ static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
         return 0;
     if (error->status == 0 && dsc)
     {
-        // Only the REST characteristic's CCCD; the service has other characteristics with CCCDs too.
+        // Accept only the REST CCCD at its expected handle (value handle + 1), first match only. This
+        // keeps another characteristic's CCCD from ever overwriting the REST subscription handle.
         if (chr_val_handle == s.rest_val_handle &&
-            ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16)
+            dsc->handle == (uint16_t)(s.rest_val_handle + 1) &&
+            ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16 &&
+            s.cccd_handle == 0)
             s.cccd_handle = dsc->handle;
     }
     else if (error->status == BLE_HS_EDONE)

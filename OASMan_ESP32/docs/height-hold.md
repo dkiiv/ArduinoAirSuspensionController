@@ -5,11 +5,13 @@ host-tested) and `src/heightHold.*` (manifold glue + `task_heightHold`, 5 Hz). I
 per-wheel `Wheel::maintainPressure()` behaviour for height-sensor cars.
 
 **Feature flag:** everything in this document (height hold, CAN-bridge-aware gating, deferred
-`riseOnStart`) is compiled only when `ENABLE_CAN_BRIDGE` is `1` in `ESP32_SHARED_LIBS/src/user_defines.h`.
-`0` is the intended upstream-PR default (`origin/main` has no such define until this lands) and disables
-the bridge role/auth, bridge-aware vehicle-on/in-use gating (helpers remain compiled but are not called),
-height-hold controller/task and deferred `riseOnStart`, restoring legacy `Wheel::maintainPressure()` /
-sensorless / immediate `riseOnStart` paths (shared fixes in the branch — REST write-length validation,
+`riseOnStart`) is runtime-enabled only when `ENABLE_CAN_BRIDGE` is `1` in
+`ESP32_SHARED_LIBS/src/user_defines.h`. `0` is the intended upstream-PR default (`origin/main` has no such
+define until this lands) and leaves `heightHold.cpp`, `heightHoldLogic.cpp` and `stance.cpp` still
+compiled and linked, but `heightHoldEnabled()` returns false, the height-hold task is not created, and
+bridge role/auth, bridge-aware vehicle-on/in-use gating (helpers remain compiled but are not called) and
+deferred `riseOnStart` are runtime-disabled, restoring legacy `Wheel::maintainPressure()` / sensorless /
+immediate `riseOnStart` paths (shared fixes in the branch — REST write-length validation,
 BLE advertisement refresh/truncation, auth-reply secret scrubbing, profile-storage read/write mutex,
 profile-index read/save bounds, non-air-out active-profile split, Wheel goal arbitration/cancellation
 infrastructure — remain active). This Tesla

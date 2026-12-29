@@ -4,11 +4,13 @@ Adds vehicle CAN awareness to the manifold with **no CAN hardware on the manifol
 ESP32-DualCAN board (`DualCAN_ESP32/`) reads the car's two CAN buses, decodes labelled signals and sends
 them over the manifold's existing BLE GATT server. Read-only: the bridge never transmits on CAN.
 
-**Optional feature:** the manifold-side integration is compiled only when `ENABLE_CAN_BRIDGE` is `1` in
-`ESP32_SHARED_LIBS/src/user_defines.h` (`0` is the intended upstream-PR default; `origin/main` has no such
-define until this lands; this Tesla branch ships `1`). With `0` the bridge role/auth, bridge-aware
+**Optional feature:** the manifold-side integration is runtime-enabled only when `ENABLE_CAN_BRIDGE` is `1`
+in `ESP32_SHARED_LIBS/src/user_defines.h` (`0` is the intended upstream-PR default; `origin/main` has no
+such define until this lands; this Tesla branch ships `1`). With `0` the bridge role/auth, bridge-aware
 vehicle-on/in-use gating (helpers remain compiled but are not called), height-hold controller/task and
-deferred rise-on-start are disabled and legacy maintain/sensorless/compressor/RF paths are used; shared
+deferred rise-on-start are runtime-disabled/not created and legacy maintain/sensorless/compressor/RF paths
+are used; `heightHold.cpp`, `heightHoldLogic.cpp` and `stance.cpp` are still compiled and linked (not
+removed by the preprocessor); shared
 safety/correctness fixes in this branch (REST write-length validation, BLE advertisement refresh/truncation, auth-reply
 secret scrubbing, profile-storage read/write mutex, profile-index read/save bounds, non-air-out active-profile split,
 Wheel goal arbitration/cancellation infrastructure) remain active. The DualCAN board
@@ -16,7 +18,9 @@ firmware itself is always bridge firmware; build the manifold with the switch fl
 In an `ENABLE_CAN_BRIDGE 1` build, height hold works **fill-only**
 without a bridge connected (CAUTION: never auto vent, min-ride + below-target air-up allowed); the
 bridge/speed evidence is required for automatic venting, twist adoption, driving hold and `riseOnStart`.
-With `ENABLE_CAN_BRIDGE 0` height hold is compiled out entirely.
+With `ENABLE_CAN_BRIDGE 0` height hold is runtime-disabled: `heightHold.cpp`, `heightHoldLogic.cpp` and
+`stance.cpp` are still compiled and linked, but `heightHoldEnabled()` returns false, the height-hold task
+is not created, and the legacy paths are used.
 
 ## Data path
 
