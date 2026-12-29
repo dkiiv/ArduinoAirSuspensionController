@@ -66,6 +66,17 @@ static uint16_t age_clamp(uint32_t age)
     return age > 65000u ? 65000u : (uint16_t)age;
 }
 
+static bool seen_within(const vehicle_state_t *s, int bus, uint32_t now_ms, uint32_t window_ms)
+{
+    return s->seen[bus] && (uint32_t)(now_ms - s->last_frame_ms[bus]) <= window_ms;
+}
+
+static void track_age(uint32_t *max_age, uint32_t age)
+{
+    if (age > *max_age)
+        *max_age = age;
+}
+
 void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_bridge_report_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -73,11 +84,9 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
     out->seq = now_ms;
     out->uptime_ms = now_ms;
 
-    const bool b0 = s->seen[0] && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_BUS_ALIVE_MS;
-    const bool b1 = s->seen[1] && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_BUS_ALIVE_MS;
-    const bool awake =
-        (s->seen[0] && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_AWAKE_MS) ||
-        (s->seen[1] && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_AWAKE_MS);
+    const bool b0 = seen_within(s, 0, now_ms, VS_BUS_ALIVE_MS);
+    const bool b1 = seen_within(s, 1, now_ms, VS_BUS_ALIVE_MS);
+    const bool awake = seen_within(s, 0, now_ms, VS_AWAKE_MS) || seen_within(s, 1, now_ms, VS_AWAKE_MS);
     if (b0)
         out->flags |= CAN_REPORT_FLAG_BUS0_ALIVE;
     if (b1)
@@ -105,9 +114,7 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
             out->speed_ms10 = (uint16_t)lround(ms10 > 65535.0 ? 65535.0 : ms10);
             have_speed = true;
             speed_ms = ms;
-            const uint32_t a = now_ms - s->at_ms[p->idx_speed];
-            if (a > maxAge)
-                maxAge = a;
+            track_age(&maxAge, now_ms - s->at_ms[p->idx_speed]);
         }
     }
 
@@ -118,9 +125,7 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
         {
             out->flags |= CAN_REPORT_FLAG_GEAR_VALID;
             out->gear = g;
-            const uint32_t a = now_ms - s->at_ms[p->idx_gear];
-            if (a > maxAge)
-                maxAge = a;
+            track_age(&maxAge, now_ms - s->at_ms[p->idx_gear]);
         }
     }
 
@@ -140,21 +145,11 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
             out->steer_deg10 = (int16_t)lround(fmax(-32768.0, fmin(32767.0, deg10)));
             have_steer = true;
             steer_deg = v;
-            const uint32_t a = now_ms - s->at_ms[p->idx_steer];
-            if (a > maxAge)
-                maxAge = a;
+            track_age(&maxAge, now_ms - s->at_ms[p->idx_steer]);
             if (p->has_steer_validity)
-            {
-                const uint32_t av = now_ms - s->at_ms[p->idx_steer_validity];
-                if (av > maxAge)
-                    maxAge = av;
-            }
+                track_age(&maxAge, now_ms - s->at_ms[p->idx_steer_validity]);
             if (p->has_steer_status)
-            {
-                const uint32_t as = now_ms - s->at_ms[p->idx_steer_status];
-                if (as > maxAge)
-                    maxAge = as;
-            }
+                track_age(&maxAge, now_ms - s->at_ms[p->idx_steer_status]);
         }
     }
 

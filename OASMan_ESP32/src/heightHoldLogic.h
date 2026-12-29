@@ -115,13 +115,13 @@ public:
     float twist() const { return twistW_; }
     bool twistValid() const { return twistValid_; }
     bool driving() const { return driving_; }
-    bool leakNoted(int i) const { return i >= 0 && i < HH_CORNERS && leak_[i]; }
 
 private:
     float cornerTarget(int i) const;
     static float clampf(float v, float lo, float hi);
     void resetRuntimeKeepPreset();
     int safeMinRideGoal(const HeightHoldInputs &in, int i, float base) const;
+    bool emitMinRideGoals(const HeightHoldInputs &in, HeightHoldOutputs &out, bool minRideDone[HH_CORNERS]) const;
 
     // preset tracking
     bool ignoreTwist_ = false;

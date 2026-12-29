@@ -1,79 +1,27 @@
 VERSION ""
 
 ; Extract from comma.ai opendbc opendbc/dbc/tesla_model3_party.dbc (MIT, (c) comma.ai),
-; trimmed to the messages and VAL_ tables used by the shipped Tesla Model 3 / Y profile:
+; trimmed to the signals and VAL_ tables used by the shipped Tesla Model 3 / Y profile:
 ;   280 DI_systemStatus (DI_gear)
 ;   599 DI_speed (DI_vehicleSpeed)
 ;   297 SCCM_steeringAngleSensor (SCCM_steeringAngle, validity, status)
-; Bit positions, scaling, offsets, limits and value names are unchanged from upstream.
-
-NS_ :
-	NS_DESC_
-	CM_
-	BA_DEF_
-	BA_
-	VAL_
-	CAT_DEF_
-	CAT_
-	FILTER
-	BA_DEF_DEF_
-	EV_DATA_
-	ENVVAR_DATA_
-	SGTYPE_
-	SGTYPE_VAL_
-	BA_DEF_SGTYPE_
-	BA_SGTYPE_
-	SIG_TYPE_REF_
-	VAL_TABLE_
-	SIG_GROUP_
-	SIG_VALTYPE_
-	SIGTYPE_VALTYPE_
-	BO_TX_BU_
-	BA_DEF_REL_
-	BA_REL_
-	BA_DEF_DEF_REL_
-	BU_SG_REL_
-	BU_EV_REL_
-	BU_BO_REL_
-	SG_MUL_VAL_
+; Retained signal definitions and VAL_ rows (bit positions, scaling, offsets, limits,
+; value names) are unchanged from upstream; unused NS_/SG_ rows were removed.
 
 BS_:
 
 BU_: CH DIPF DIPR ETH FC HVI HVS PARTY SDCV VEH VIRT
 
 BO_ 280 DI_systemStatus: 8 PARTY
- SG_ DI_trackModeState : 48|2@1+ (1,0) [0|2] ""  X
- SG_ DI_keepAliveRequest : 47|1@1+ (1,0) [0|1] ""  X
- SG_ DI_proximity : 46|1@1+ (1,0) [0|1] ""  X
- SG_ DI_epbRequest : 44|2@1+ (1,0) [0|2] ""  X
- SG_ DI_tractionControlMode : 40|3@1+ (1,0) [0|5] ""  X
- SG_ DI_accelPedalPos : 32|8@1+ (0.4,0) [0|100] "%"  X
- SG_ DI_immobilizerState : 27|3@1+ (1,0) [0|6] ""  X
- SG_ DI_regenLight : 26|1@1+ (1,0) [0|1] ""  X
  SG_ DI_gear : 21|3@1+ (1,0) [0|7] ""  park
- SG_ DI_brakePedalState : 19|2@1+ (1,0) [0|2] ""  X
- SG_ DI_systemState : 16|3@1+ (1,0) [0|5] ""  X
- SG_ DI_systemStatusCounter : 8|4@1+ (1,0) [0|15] ""  X
- SG_ DI_systemStatusChecksum : 0|8@1+ (1,0) [0|255] ""  X
 
 BO_ 599 DI_speed: 8 PARTY
- SG_ DI_uiSpeedUnits : 32|1@1+ (1,0) [0|1] ""  das
- SG_ DI_uiSpeed : 24|8@1+ (1,0) [0|254] ""  das
  SG_ DI_vehicleSpeed : 12|12@1+ (0.08,-40) [-40|285] "kph"  park
- SG_ DI_speedCounter : 8|4@1+ (1,0) [0|15] ""  park
- SG_ DI_speedChecksum : 0|8@1+ (1,0) [0|255] ""  park
 
 BO_ 297 SCCM_steeringAngleSensor: 8 PARTY
- SG_ SCCM_steeringAngleSensorReservd3 : 56|8@1+ (1,0) [0|255] ""  X
- SG_ SCCM_steeringAngleSensorReservd2 : 48|8@1+ (1,0) [0|255] ""  X
- SG_ SCCM_steeringAngleSensorReservd1 : 46|2@1+ (1,0) [0|3] ""  X
- SG_ SCCM_steeringAngleSpeed : 32|14@1+ (0.5,-4096) [-4096|4095.5] "deg/s"  park
  SG_ SCCM_steeringAngleValidity : 30|2@1+ (1,0) [0|3] ""  park
  SG_ SCCM_steeringAngle : 16|14@1+ (0.1,-819.2) [-819.2|819] "deg"  epas3s
  SG_ SCCM_steeringAngleSensorStatus : 14|2@1+ (1,0) [0|3] ""  epas3s
- SG_ SCCM_supplierID : 12|2@1+ (1,0) [0|3] ""  park
- SG_ SCCM_steeringAngleCounter : 8|4@1+ (1,0) [0|15] ""  epas3s
- SG_ SCCM_steeringAngleCrc : 0|8@1+ (1,0) [0|255] ""  epas3s
 
 VAL_ 280 DI_gear 1 "DI_GEAR_P" 0 "DI_GEAR_INVALID" 7 "DI_GEAR_SNA" 2 "DI_GEAR_R" 3 "DI_GEAR_N" 4 "DI_GEAR_D" ;
 VAL_ 599 DI_vehicleSpeed 4095 "SNA" ;

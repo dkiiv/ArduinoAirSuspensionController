@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,21 @@ typedef struct
     char name[DBC_NAME_MAX];
     int bus;
 } sig_cfg_t;
+
+// Format an error (if requested), close f (if open) and return false.
+static bool fail(FILE *f, char *err, size_t errlen, const char *fmt, ...)
+{
+    if (err && errlen)
+    {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(err, errlen, fmt, ap);
+        va_end(ap);
+    }
+    if (f)
+        fclose(f);
+    return false;
+}
 
 static char *trim(char *s)
 {
@@ -215,11 +231,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     snprintf(path, sizeof(path), "%s/profile.cfg", dir);
     FILE *f = fopen(path, "r");
     if (!f)
-    {
-        if (err && errlen)
-            snprintf(err, errlen, "cannot open %s", path);
-        return false;
-    }
+        return fail(NULL, err, errlen, "cannot open %s", path);
 
     sig_cfg_t speed = {0}, gear = {0}, steer = {0}, sval = {0}, sstat = {0};
     char speed_unit[8] = "kph";
@@ -234,12 +246,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             while ((c = fgetc(f)) != EOF && c != '\n')
                 ;
             if (line[0] != '#')
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "profile.cfg line too long");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "profile.cfg line too long");
         }
         char *hash = strchr(line, '#');
         if (hash)
@@ -260,63 +267,33 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         {
             uint32_t b = 0;
             if (!parse_u32_whole(v, false, &b) || (b != 125 && b != 250 && b != 500 && b != 1000))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bitrate_kbps must be 125, 250, 500 or 1000");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bitrate_kbps must be 125, 250, 500 or 1000");
             p->bitrate_kbps = b;
         }
         else if (strcmp(k, "speed") == 0)
         {
             if (!parse_sig(v, &speed))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad speed= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad speed= line");
         }
         else if (strcmp(k, "gear") == 0)
         {
             if (!parse_sig(v, &gear))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad gear= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad gear= line");
         }
         else if (strcmp(k, "steering") == 0)
         {
             if (!parse_sig(v, &steer))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad steering= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad steering= line");
         }
         else if (strcmp(k, "steering_validity") == 0)
         {
             if (!parse_sig(v, &sval))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad steering_validity= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad steering_validity= line");
         }
         else if (strcmp(k, "steering_status") == 0)
         {
             if (!parse_sig(v, &sstat))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad steering_status= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad steering_status= line");
         }
         else if (strcmp(k, "speed_unit") == 0)
         {
@@ -332,36 +309,21 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             // Base 10, whole token only (mirrors gear_map): base 0 read "010" as 8.
             uint32_t n = 0;
             if (!parse_u32_whole(v, false, &n))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad %s= line", k);
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad %s= line", k);
             if (k[9] == 'v') p->steer_validity_ok = n; else p->steer_status_ok = n;
         }
         else if (strcmp(k, "wheelbase_m") == 0)
         {
             double d = 0;
             if (!parse_double_whole(v, &d))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad wheelbase_m= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad wheelbase_m= line");
             p->wheelbase_m = (float)d;
         }
         else if (strcmp(k, "steer_ratio") == 0)
         {
             double d = 0;
             if (!parse_double_whole(v, &d))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad steer_ratio= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad steer_ratio= line");
             p->steer_ratio = (float)d;
         }
         else if (strcmp(k, "bridge_key") == 0)
@@ -369,12 +331,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             uint32_t key = 0;
             const bool hexKey = v[0] == '0' && (v[1] == 'x' || v[1] == 'X');
             if (!parse_u32_whole(v, hexKey, &key))
-            {
-                if (err && errlen)
-                    snprintf(err, errlen, "bad bridge_key= line");
-                fclose(f);
-                return false;
-            }
+                return fail(f, err, errlen, "bad bridge_key= line");
             p->bridge_key = key;
         }
         else if (strcmp(k, "ble_name") == 0)
@@ -386,11 +343,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     fclose(f);
 
     if (!p->dbc_file[0] || !speed.set)
-    {
-        if (err && errlen)
-            snprintf(err, errlen, "profile.cfg needs dbc= and speed=");
-        return false;
-    }
+        return fail(NULL, err, errlen, "profile.cfg needs dbc= and speed=");
     if (strcasecmp(speed_unit, "kph") == 0)
         p->speed_to_ms = 1.0f / 3.6f;
     else if (strcasecmp(speed_unit, "mph") == 0)
@@ -398,19 +351,11 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     else if (strcasecmp(speed_unit, "ms") == 0)
         p->speed_to_ms = 1.0f;
     else
-    {
-        if (err && errlen)
-            snprintf(err, errlen, "speed_unit must be kph, mph or ms");
-        return false;
-    }
+        return fail(NULL, err, errlen, "speed_unit must be kph, mph or ms");
     if (have_gear_map && gear.set)
     {
         if (!parse_gear_map(gear_map, p))
-        {
-            if (err && errlen)
-                snprintf(err, errlen, "bad gear_map (use e.g. 1:P,2:R,3:N,4:D)");
-            return false;
-        }
+            return fail(NULL, err, errlen, "bad gear_map (use e.g. 1:P,2:R,3:N,4:D)");
     }
 
     // Resolve the configured signals in the DBC.
@@ -437,11 +382,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
     for (int i = 0; i < nw; i++)
     {
         if (!found[i].found)
-        {
-            if (err && errlen)
-                snprintf(err, errlen, "signal %s not found in %s", wanted[i], p->dbc_file);
-            return false;
-        }
+            return fail(NULL, err, errlen, "signal %s not found in %s", wanted[i], p->dbc_file);
     }
 
     // Build the per-role signal definitions.
@@ -510,12 +451,8 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             }
         }
         if (p->gear_count == 0)
-        {
-            if (err && errlen)
-                snprintf(err, errlen, "no gear mapping for %s (DBC has no P/R/N/D VAL_ table; add gear_map=)",
-                         gear.name);
-            return false;
-        }
+            return fail(NULL, err, errlen,
+                        "no gear mapping for %s (DBC has no P/R/N/D VAL_ table; add gear_map=)", gear.name);
     }
 
     p->valid = true;

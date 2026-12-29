@@ -52,11 +52,9 @@ typedef struct
     uint8_t gear_count;
     uint64_t gear_raw[CP_MAX_GEAR];
     uint8_t gear_code[CP_MAX_GEAR]; // CAN_GEAR_* code
-
-    char err[192];
 } car_profile_t;
 
-// Load <dir>/profile.cfg and the DBC file it names. Fills p->err and returns false on error.
+// Load <dir>/profile.cfg and the DBC file it names. Writes err and returns false on error.
 bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errlen);
 
 // Map a decoded gear selector value to CAN_GEAR_* (0 = not a valid P/R/N/D position).

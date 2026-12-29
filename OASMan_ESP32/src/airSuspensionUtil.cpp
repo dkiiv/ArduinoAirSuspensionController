@@ -404,10 +404,8 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
         return s_riseIssued == 0x0F;
     }
     bool allIssued = true;
-    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_PASSENGER, goals[WHEEL_FRONT_PASSENGER], autoSource, twistAdjusted);
-    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_PASSENGER, goals[WHEEL_REAR_PASSENGER], autoSource, twistAdjusted);
-    allIssued &= initPressureGoalWithStretch(WHEEL_FRONT_DRIVER, goals[WHEEL_FRONT_DRIVER], autoSource, twistAdjusted);
-    allIssued &= initPressureGoalWithStretch(WHEEL_REAR_DRIVER, goals[WHEEL_REAR_DRIVER], autoSource, twistAdjusted);
+    for (int i = 0; i < 4; i++)
+        allIssued &= initPressureGoalWithStretch(i, goals[i], autoSource, twistAdjusted);
     return allIssued;
 }
 
@@ -642,6 +640,7 @@ void riseOnStartLoop()
 #if ENABLE_CAN_BRIDGE
     if (!s_riseOnStartPending.load())
         return;
+    const uint32_t now = millis();
     // Deferred automatic preset: requires stable vehicle-in-use, no CAN caution, AND fresh valid
     // speed evidence from the bridge (never load a bidirectional preset on untrusted/missing data).
     // Without a bridge this stays pending (riseOnStart requires the CAN bridge).
@@ -653,8 +652,8 @@ void riseOnStartLoop()
         return;
     }
     if (!s_riseSinceMs)
-        s_riseSinceMs = millis() ? millis() : 1;
-    if (millis() - s_riseSinceMs >= 1500)
+        s_riseSinceMs = now ? now : 1;
+    if (now - s_riseSinceMs >= 1500)
     {
         const uint32_t epoch = s_userPresetEpoch.load();
         if (loadProfileAirUpAuto(RIDE_HEIGHT_PRESET_NUMBER))
@@ -664,7 +663,7 @@ void riseOnStartLoop()
         else if (++s_riseTries >= 40)
             s_riseOnStartPending.store(false); // ~60 s of eligible attempts: give up, leave height hold in charge
         else
-            s_riseSinceMs = millis() ? millis() : 1; // delayed/refused by a wheel: keep pending and retry
+            s_riseSinceMs = now ? now : 1; // delayed/refused by a wheel: keep pending and retry
     }
 #endif
 }

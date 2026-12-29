@@ -86,9 +86,10 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
   dark with a 2 px coloured border and coloured text. The hold fill is the same deep red.
 - **Scale:** quiet rail `#30353A`, marks `#6A7178`, needles white `#EDEFF1` with ink letters;
   riser neutral `#4A5157`, amber `#FFB020` only while the front and rear are apart in a stance.
-- **Type:** Montserrat (SemiBold 30 for keys and the action label, SemiBold 20 for needle letters,
-  messages, Back and pill names — secondary/values are >=20 px; 16-18 px labels are not used). Four subset Montserrat fonts in
-  `Wireless_Controller/src/ui/fonts/` replace the earlier B612 fonts.
+- **Type:** Montserrat (SemiBold 30 for keys, action labels and the Manual title; SemiBold 20 for
+  needle letters, messages, pill names and values — Drive/Manual labels are >=20 px). Two subset
+  Montserrat fonts in `Wireless_Controller/src/ui/fonts/` replace the earlier B612 fonts; the
+  24 px tool icons and Manual arrows use LVGL's built-in Montserrat 24.
 - **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
   linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
   `prefers-reduced-motion`; the firmware sets positions directly.
@@ -96,8 +97,9 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
   secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
 - **Manual screen:** rebuilt to match the drive screen (`ui_scrManual.*`): own Back pill, centred title,
   six dark pill cards with up/down chevrons and a centre band showing the corner/axle name and live
-  value. Sized for the 3.5 in in-car panel: title 30 px, values 20 px SemiBold white, names 16 px
-  grey, arrows 24 px, Back 18 px. Held arrows turn white. Leaving the screen closes all valves.
+  value. Sized for the 3.5 in in-car panel: title 30 px, values 20 px SemiBold white, names 20 px
+  grey, arrows and Back 24 px (built-in Montserrat). Held arrows turn white. Leaving the
+  screen closes all valves.
 - **Settings screen:** the existing options page is re-skinned centrally under `ENABLE_DRIVE_UI`:
   default theme palette is the OEM+ one (blue `#4C8DFF`, slate `#2A3038`, near-black `#0A0B0D`), section
   headers are quiet grey, option buttons are dark cards with a hairline border, text fields are dark

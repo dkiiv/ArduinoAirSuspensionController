@@ -51,6 +51,25 @@ int HeightHoldLogic::safeMinRideGoal(const HeightHoldInputs &in, int i, float ba
     return (int)ceilf(g);
 }
 
+bool HeightHoldLogic::emitMinRideGoals(const HeightHoldInputs &in, HeightHoldOutputs &out,
+                                       bool minRideDone[HH_CORNERS]) const
+{
+    bool any = false;
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
+        {
+            out.want[i] = true;
+            out.onlyAirUp[i] = true;
+            out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
+            out.reason[i] = HH_REASON_MIN_RIDE;
+            minRideDone[i] = true;
+            any = true;
+        }
+    }
+    return any;
+}
+
 bool HeightHoldLogic::adjustTargetsForPresetLoad(float goals[HH_CORNERS]) const
 {
     if (driving_ || !twistValid_ || ignoreTwist_)
@@ -181,19 +200,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         // any wheel/goal is active still gets an immediate air-up-only request (the wheel preempts
         // conflicting automatic goals for a Protective fill).
         bool minRideDone[HH_CORNERS] = {false};
-        bool anyCautionFill = false;
-        for (int i = 0; i < HH_CORNERS; i++)
-        {
-            if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
-            {
-                out.want[i] = true;
-                out.onlyAirUp[i] = true;
-                out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
-                out.reason[i] = HH_REASON_MIN_RIDE;
-                minRideDone[i] = true;
-                anyCautionFill = true;
-            }
-        }
+        const bool anyCautionFill = emitMinRideGoals(in, out, minRideDone);
         if (anyCautionFill)
         {
             stable_ = false;
@@ -389,19 +396,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     // cooldown, AIR UP ONLY. A corner crossing the floor while another wheel/goal is active still
     // emits a Protective request immediately.
     bool minRideDone[HH_CORNERS] = {false};
-    bool minRideWant = false;
-    for (int i = 0; i < HH_CORNERS; i++)
-    {
-        if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
-        {
-            out.want[i] = true;
-            out.onlyAirUp[i] = true;
-            out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
-            out.reason[i] = HH_REASON_MIN_RIDE;
-            minRideDone[i] = true;
-            minRideWant = true;
-        }
-    }
+    const bool minRideWant = emitMinRideGoals(in, out, minRideDone);
     if (minRideWant)
     {
         out.state = driving_ ? HH_DRIVING : HH_PARKED;

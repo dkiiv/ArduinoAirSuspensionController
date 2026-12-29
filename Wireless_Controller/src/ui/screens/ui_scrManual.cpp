@@ -10,8 +10,7 @@
 #include <VehicleStatus.h>
 
 LV_FONT_DECLARE(font_mont_30) // title
-LV_FONT_DECLARE(font_mont_20) // values
-LV_FONT_DECLARE(font_mont_20) // Back + pill names (>=20 px; 16-18 px labels are rejected)
+LV_FONT_DECLARE(font_mont_20) // values + pill names
 
 ScrManual scrManual;
 
@@ -157,7 +156,7 @@ void ScrManual::init(lv_obj_t *parent)
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, backCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *backLbl = lv_label_create(back);
-    lv_obj_set_style_text_font(backLbl, &font_mont_20, 0);
+    lv_obj_set_style_text_font(backLbl, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(backLbl, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
     lv_obj_center(backLbl);

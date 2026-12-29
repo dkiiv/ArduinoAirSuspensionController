@@ -48,6 +48,16 @@ static uint32_t now_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+static esp_err_t init_can_bus(can_bus_t *bus, int idx, gpio_num_t tx, gpio_num_t rx, gpio_num_t stb,
+                              uint32_t bitrate)
+{
+    memset(bus, 0, sizeof(*bus));
+    esp_err_t err = can_bus_init(bus, idx, tx, rx, stb, bitrate);
+    if (err != ESP_OK)
+        ESP_LOGE(TAG, "CAN%d init failed (%s): continuing without CAN%d", idx, esp_err_to_name(err), idx);
+    return err;
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -108,14 +118,8 @@ void app_main(void)
     // unprovisioned as before) rather than reboot-looping on ESP_ERROR_CHECK.
     // Hardware-level only: verify on a bench with one bus unplugged.
     can_bus_t can0, can1;
-    memset(&can0, 0, sizeof(can0));
-    memset(&can1, 0, sizeof(can1));
-    esp_err_t can0_err = can_bus_init(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, bitrate);
-    if (can0_err != ESP_OK)
-        ESP_LOGE(TAG, "CAN0 init failed (%s): continuing without CAN0", esp_err_to_name(can0_err));
-    esp_err_t can1_err = can_bus_init(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, bitrate);
-    if (can1_err != ESP_OK)
-        ESP_LOGE(TAG, "CAN1 init failed (%s): continuing without CAN1", esp_err_to_name(can1_err));
+    esp_err_t can0_err = init_can_bus(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, bitrate);
+    esp_err_t can1_err = init_can_bus(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, bitrate);
     if (can0_err != ESP_OK && can1_err != ESP_OK)
         ESP_LOGE(TAG, "both CAN buses failed to initialise: BLE/profile state still initialised, no CAN frames will decode");
 
@@ -166,23 +170,18 @@ void app_main(void)
         }
         last_rx_drain = now;
 
-        for (int pass = 0; pass < RX_DRAIN_MAX; pass++)
+        can_bus_t *buses[2] = {&can0, &can1};
+        for (int bus_idx = 0; bus_idx < 2; bus_idx++)
         {
-            twai_message_t msg;
-            if (!can_bus_receive(&can0, &msg))
-                break;
-            if (msg.extd || msg.rtr)
-                continue; // standard data frames only
-            vehicle_state_on_frame(&vs, 0, msg.identifier, msg.data, msg.data_length_code, now);
-        }
-        for (int pass = 0; pass < RX_DRAIN_MAX; pass++)
-        {
-            twai_message_t msg;
-            if (!can_bus_receive(&can1, &msg))
-                break;
-            if (msg.extd || msg.rtr)
-                continue;
-            vehicle_state_on_frame(&vs, 1, msg.identifier, msg.data, msg.data_length_code, now);
+            for (int pass = 0; pass < RX_DRAIN_MAX; pass++)
+            {
+                twai_message_t msg;
+                if (!can_bus_receive(buses[bus_idx], &msg))
+                    break;
+                if (msg.extd || msg.rtr)
+                    continue; // standard data frames only
+                vehicle_state_on_frame(&vs, bus_idx, msg.identifier, msg.data, msg.data_length_code, now);
+            }
         }
 
         can_bus_service(&can0, now);

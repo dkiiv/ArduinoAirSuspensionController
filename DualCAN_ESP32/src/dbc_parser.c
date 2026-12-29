@@ -1,10 +1,26 @@
 #include "dbc_parser.h"
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+
+// Format an error (if requested), close f (if open) and return -1.
+static int fail_dbc(FILE *f, char *err, size_t errlen, const char *fmt, ...)
+{
+    if (err && errlen)
+    {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(err, errlen, fmt, ap);
+        va_end(ap);
+    }
+    if (f)
+        fclose(f);
+    return -1;
+}
 
 static int find_wanted(const char *name, const char *const *names, int n)
 {
@@ -82,18 +98,10 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
     if (err && errlen)
         err[0] = '\0';
     if (n < 0 || n > 16)
-    {
-        if (err && errlen)
-            snprintf(err, errlen, "bad signal count");
-        return -1;
-    }
+        return fail_dbc(NULL, err, errlen, "bad signal count");
     FILE *f = fopen(path, "r");
     if (!f)
-    {
-        if (err && errlen)
-            snprintf(err, errlen, "cannot open %s", path);
-        return -1;
-    }
+        return fail_dbc(NULL, err, errlen, "cannot open %s", path);
 
     memset(out, 0, sizeof(*out) * (size_t)n);
     for (int i = 0; i < n; i++)
@@ -233,19 +241,10 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
                     if (out[i].found && out[i].msg_id == (uint32_t)id && strcmp(out[i].name, name) == 0)
                     {
                         if (cut)
-                        {
-                            if (err && errlen)
-                                snprintf(err, errlen, "VAL_ line too long for %s", name);
-                            fclose(f);
-                            return -1;
-                        }
+                            return fail_dbc(f, err, errlen, "VAL_ line too long for %s", name);
                         if (parse_val_pairs(p, &out[i]) != 0)
-                        {
-                            if (err && errlen)
-                                snprintf(err, errlen, "VAL_ table for %s exceeds DBC_VAL_MAX (%d) entries", name, DBC_VAL_MAX);
-                            fclose(f);
-                            return -1;
-                        }
+                            return fail_dbc(f, err, errlen, "VAL_ table for %s exceeds DBC_VAL_MAX (%d) entries",
+                                            name, DBC_VAL_MAX);
                         break;
                     }
                 }

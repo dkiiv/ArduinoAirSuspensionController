@@ -1,15 +1,8 @@
 # Web controller compatibility (feature/can-bridge)
 
-Audit of the upstream Web Bluetooth controller at <https://oasman.co/controller/> against the
-feature/can-bridge manifold firmware (new touchscreen UI, CAN bridge role, stance, and the
-`StatusPacket` vehicle-status block).
+Audit of the upstream Web Bluetooth controller at <https://oasman.co/controller/> against the feature/can-bridge manifold firmware (new touchscreen UI, CAN bridge role, stance, and the `StatusPacket` vehicle-status block).
 
-Web-controller facts were extracted from the deployed Next.js bundle
-(`/_next/static/chunks/67df07d6d3200d03.js`) and mirrored in
-`OASMan_ESP32/test/test_web_controller_compat.cpp` (55 checks, run by `test/run_tests.sh`).
-Web Bluetooth itself cannot run headless, so verification is static protocol analysis plus
-host-side packet round-trips through the real `BTOas.cpp` packers/accessors and this branch's
-`VehicleStatus` / `CanBridgeProtocol` / `profile_index` helpers.
+Web-controller facts were extracted from the deployed Next.js bundle (`/_next/static/chunks/67df07d6d3200d03.js`) and mirrored in `OASMan_ESP32/test/test_web_controller_compat.cpp` (55 checks, run by `test/run_tests.sh`). Web Bluetooth itself cannot run headless, so verification is static protocol analysis plus host-side packet round-trips through the real `BTOas.cpp` packers/accessors and this branch's `VehicleStatus` / `CanBridgeProtocol` / `profile_index` helpers.
 
 ## Wire contract used by the web controller
 
@@ -28,42 +21,13 @@ host-side packet round-trips through the real `BTOas.cpp` packers/accessors and 
 
 ## Compatibility issues / deviations
 
-1. **Default passkey differs (reported, not changed).** The web UI pre-fills `202777`; this branch
-   defines `BLE_PASSKEY 202778` (documented Tesla-fork setting matching `origin/tesla`). The web
-   controller lets the user edit the passkey and sends whatever is entered, so entering `202778`
-   authenticates normally. A freshly flashed manifold (or one with cleared NVS) rejects the
-   pre-filled default with "incorrect passkey" until the user enters `202778`. An upgraded manifold
-   keeps the passkey already stored in NVS. Left unchanged per branch policy.
-2. **Short REST writes are rejected** except `BROADCASTNAME` / `UPDATESTATUSREQUEST` (safety
-   hardening for truncated auth/CANREPORT). The web controller sends full 104-byte packets; the
-   upstream mobile app also sends 104-byte packets except its two legacy short string writes
-   (`BROADCASTNAME` / `UPDATESTATUSREQUEST`, 4..103 bytes), which remain accepted and zero-padded.
-   Any third-party client that sent other truncated binary packets would now be rejected.
-3. **Pre-auth characteristic reads are denied** (`ATT_ERROR_READ_NOT_PERMITTED` for status/REST/valve
-   values). The web controller never reads values (it only subscribes to notifications and writes),
-   so this does not affect it. Untested against every browser's Web Bluetooth implementation.
-4. **Vehicle-on/in-use gating (behaviour, not protocol).** With the CAN bridge connected and a fresh
-   report saying the car is asleep (`awake=0`), automatic compressor/maintain/height-hold stays off
-   even while the web controller is connected; explicit valve writes, preset loads, config and
-   preset saves are still accepted. When the bridge reports the car awake, or when no bridge is
-   present, the web controller counts as a BLE client as before.
-
-## Verification run
-
-- `OASMan_ESP32/test/run_tests.sh` — all suites pass, including new `test_web_controller_compat.cpp`
-  (55/55): status/config/preset/auth round-trips in both directions, 5-preset bounds, broadcast
-  name, 4-byte valve bitset, packet-id disjointness, auth-reply secret scrubbing.
-- `Wireless_Controller/test/run_tests.sh` — 193 checks pass (161/161 drive-mode + 9/9 preset-map +
-  9/9 motion-interlock + 14/14 BLE notify-guard).
-- Firmware build: `cd OASMan_ESP32 && version_num=test release_tag_name=build-local pio run -e manifold_v4_release`
-  — SUCCESS (RAM 34.8%, flash 76.4%).
+1. **Default passkey differs (reported, not changed).** The web UI pre-fills `202777`; this branch defines `BLE_PASSKEY 202778` (documented Tesla-fork setting matching `origin/tesla`). The web controller lets the user edit the passkey and sends whatever is entered, so entering `202778` authenticates normally. A freshly flashed manifold (or one with cleared NVS) rejects the pre-filled default with "incorrect passkey" until the user enters `202778`. An upgraded manifold keeps the passkey already stored in NVS. Left unchanged per branch policy.
+2. **Short REST writes are rejected** except `BROADCASTNAME` / `UPDATESTATUSREQUEST` (safety hardening for truncated auth/CANREPORT; see framing row). Any third-party client that sent other truncated binary packets would now be rejected.
+3. **Pre-auth characteristic reads are denied** (`ATT_ERROR_READ_NOT_PERMITTED` for status/REST/valve values). The web controller never reads values (it only subscribes to notifications and writes), so this does not affect it. Untested against every browser's Web Bluetooth implementation.
+4. **Vehicle-on/in-use gating (behaviour, not protocol).** With the CAN bridge connected and a fresh report saying the car is asleep (`awake=0`), automatic compressor/maintain/height-hold stays off even while the web controller is connected; explicit valve writes, preset loads, config and preset saves are still accepted. When the bridge reports the car awake, or when no bridge is present, the web controller counts as a BLE client as before.
 
 ## Residual risks / untested
 
-- Real Web Bluetooth session in Chrome/Android/iOS Bluefy (only static bundle analysis + host
-  packet simulation possible here).
-- Mobile app and other BLE clients beyond the web controller were checked only at the packet-size
-  level: full 104-byte REST writes, except the mobile app's two legacy short string writes
-  (`BROADCASTNAME` / `UPDATESTATUSREQUEST`, 4..103 bytes) that the manifold accepts and zero-pads.
-- Hardware-in-the-loop behaviour with a CAN bridge simultaneously connected (bridge + web client
-  concurrency) was not exercised on a device.
+- Real Web Bluetooth session in Chrome/Android/iOS Bluefy (only static bundle analysis + host packet simulation possible here).
+- Mobile app and other BLE clients beyond the web controller were checked only at the packet-size level: full 104-byte REST writes, except the mobile app's two legacy short string writes (`BROADCASTNAME` / `UPDATESTATUSREQUEST`, 4..103 bytes) that the manifold accepts and zero-pads.
+- Hardware-in-the-loop behaviour with a CAN bridge simultaneously connected (bridge + web client concurrency) was not exercised on a device.

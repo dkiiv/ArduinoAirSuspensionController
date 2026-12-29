@@ -77,8 +77,6 @@ REAL_SRC=(
   "$WC/src/drive/drive_mode.cpp"
   "$WC/src/ui/fonts/font_mont_30.c"
   "$WC/src/ui/fonts/font_mont_20.c"
-  "$WC/src/ui/fonts/font_mont_18.c"
-  "$WC/src/ui/fonts/font_mont_16.c"
   "$HERE/src/harness.cpp"
 )
 
@@ -103,13 +101,13 @@ export FORCE="${FORCE:-0}"
 
 : > "$BUILD/sources.txt"
 for f in "${LVGL_SRC[@]}"; do printf 'c %s\n' "$f" >> "$BUILD/sources.txt"; done
-printf 'cxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s\nc %s\ncxx %s\n' \
+printf 'cxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\nc %s\nc %s\ncxx %s\n' \
   "$WC/src/ui/screens/ui_scrDrive.cpp" "$WC/src/ui/screens/ui_scrManual.cpp" \
   "$WC/src/ui/screens/ui_scrSettings.cpp" "$WC/src/ui/screens/ui_scrSettings_colorpicker.cpp" \
   "$WC/src/ui/components/option.cpp" "$WC/src/ui/components/radioOption.cpp" \
   "$WC/src/drive/drive_mode.cpp" \
-  "$WC/src/ui/fonts/font_mont_30.c" "$WC/src/ui/fonts/font_mont_20.c" "$WC/src/ui/fonts/font_mont_18.c" \
-  "$WC/src/ui/fonts/font_mont_16.c" "$HERE/src/harness.cpp" >> "$BUILD/sources.txt"
+  "$WC/src/ui/fonts/font_mont_30.c" "$WC/src/ui/fonts/font_mont_20.c" \
+  "$HERE/src/harness.cpp" >> "$BUILD/sources.txt"
 
 # Compile in parallel; each line is "<lang> <path>" (no spaces in these paths).
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"

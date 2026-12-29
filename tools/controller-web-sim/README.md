@@ -2,7 +2,7 @@
 
 Compiles the real controller LVGL UI (`ui_scrDrive.cpp`, `ui_scrManual.cpp`, `ui_scrSettings.cpp`,
 `ui_scrSettings_colorpicker.cpp`, `components/option.cpp`, `radioOption.cpp`, `drive_mode.cpp`,
-`font_mont_30/20/18/16.c`, LVGL + `Wireless_Controller/include/lv_conf.h`) to WebAssembly and runs
+`font_mont_30/20.c`, LVGL + `Wireless_Controller/include/lv_conf.h`) to WebAssembly and runs
 it in the browser. There are two shells built from the same WASM:
 
 - **`dist/live.html`** (hosted at <https://controller.4xavior.com/>) — a real Web Bluetooth
