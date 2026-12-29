@@ -2,6 +2,7 @@
 #include <user_defines.h>
 #include <CanBridgeProtocol.h>
 #include <VehicleStatus.h>
+#include <MotionInterlock.h>
 #include "../vehicleSignals.h"
 #include "../heightHold.h"
 #include "../stance.h"
@@ -300,6 +301,17 @@ static void releaseBleHeldValves(hci_con_handle_t conn_id)
     valveTableOwner = HCI_CON_HANDLE_INVALID;
 }
 
+// True only when a FRESH CAN signal says the vehicle is moving (gear != P or speed > 0.5 mph).
+// No bridge / stale data / invalid signals return false: manual valves and preset saves keep
+// the upstream desk/web-controller behaviour (CAN loss must never gate manual control).
+static bool freshVehicleMoving()
+{
+    VehicleSignals v = {};
+    if (!vehicleSignalsGet(v))
+        return false;
+    return motionIsMoving(true, v.gearValid, v.gear, v.speedValid, stanceMphFromMs(v.speedMs));
+}
+
 // ATT write callback
 static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, uint16_t transaction_mode, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
 {
@@ -408,10 +420,17 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             unsigned int valveControlBittset = *(unsigned int *)&valveControlBittsetArr; // little_endian_read_32(buffer, 0);
             Serial.printf("Value received for valve: %i\n", valveControlBittset);
 
+            // Motion interlock: while a FRESH vehicle status says the car is moving, close any
+            // manual valve and reject new OPEN bits (the bit loop below closes what was open).
+            const bool blockOpens = freshVehicleMoving();
+            const unsigned int allowedBittset = motionAllowedValveBits(valveControlBittset, blockOpens);
+            if (blockOpens && valveControlBittset != 0)
+                Serial.println("Vehicle moving: closed manual valves / rejected open bits");
+
             for (int i = 0; i < SOLENOID_COUNT; i++)
             {
                 bool prevVal = (valveTableValues >> i) & 1;
-                bool curVal = (valveControlBittset >> i) & 1;
+                bool curVal = (allowedBittset >> i) & 1;
                 if (prevVal != curVal)
                 {
                     if (curVal)
@@ -428,8 +447,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                     }
                 }
             }
-            valveTableValues = valveControlBittset;
-            valveTableOwner = valveControlBittset ? con_handle : HCI_CON_HANDLE_INVALID;
+            valveTableValues = allowedBittset;
+            valveTableOwner = allowedBittset ? con_handle : HCI_CON_HANDLE_INVALID;
         }
         return 0;
     }
@@ -804,6 +823,14 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
         if (!profileIndexValid(idx, MAX_PROFILE_COUNT))
         {
             Serial.printf("Rejected save profile index %i (must be 0..%u)\n", idx, (unsigned)(MAX_PROFILE_COUNT - 1));
+            break;
+        }
+        const bool vehicleMoving = freshVehicleMoving();
+        const bool stanceActive = stanceGet() != STANCE_NONE;
+        if (!motionSaveAllowed(vehicleMoving, stanceActive))
+        {
+            Serial.printf("Rejected save: %s%s\n", vehicleMoving ? "vehicle moving" : "",
+                          stanceActive ? "stance active" : "");
             break;
         }
         Serial.println("Calling Save Current Pressures To Profile!");

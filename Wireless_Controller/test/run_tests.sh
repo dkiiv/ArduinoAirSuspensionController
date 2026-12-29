@@ -14,3 +14,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_preset_map.cpp \
     -lm -o "$OUT2"
 "$OUT2"
+
+OUT3="${TMPDIR:-/tmp}/oasman_ui_motion_interlock_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../../ESP32_SHARED_LIBS/src \
+    test_motion_interlock.cpp \
+    -lm -o "$OUT3"
+"$OUT3"

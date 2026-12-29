@@ -91,6 +91,17 @@ void stanceLoop()
     }
 }
 
+void stanceEndForPresetLoad(bool internalAirOut)
+{
+    const uint8_t cur = s_stance.load();
+    const uint8_t next = stanceAfterPresetLoad(cur, internalAirOut);
+    if (next != cur)
+    {
+        s_stance.store(next);
+        Serial.println("STANCE: ended by explicit preset load");
+    }
+}
+
 bool stanceTargets(float out[4])
 {
     const uint8_t cur = s_stance.load();

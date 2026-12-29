@@ -22,6 +22,8 @@ public:
 
     // Called from the arrow event callbacks: pill index 0..5, dir 0 = up, 1 = down.
     void pillEvent(int idx, int dir, lv_event_code_t code);
+    // Close every manual valve (clearing the UI state) and return to the Drive screen.
+    void leave();
 
 private:
     struct Pill

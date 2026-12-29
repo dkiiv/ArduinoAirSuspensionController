@@ -8,6 +8,7 @@
 // Please see this for a good reference at some setup auth and ect: https://github.com/h2zero/NimBLE-Arduino/blob/master/examples/NimBLE_Client/NimBLE_Client.ino
 
 #include "ble.h"
+#include "components/profile_index.h"
 
 #define SERVICE_UUID "679425c8-d3b4-4491-9eb2-3e3d15b625f0"
 #define STATUS_CHARACTERISTIC_UUID "66fda100-8972-4ec7-971c-3fd30b3072ac"
@@ -221,11 +222,14 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             case PRESETREPORT:
             {
                 PresetPacket *profile = (PresetPacket *)pkt;
+                const int profileIdx = profile->getProfile();
+                if (!profileIndexValid(profileIdx, MAX_PROFILE_COUNT))
+                    break; // never index profilePressures[] out of range
 
-                profilePressures[profile->getProfile()][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
-                profilePressures[profile->getProfile()][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
-                profilePressures[profile->getProfile()][WHEEL_FRONT_DRIVER] = profile->args16()[WHEEL_FRONT_DRIVER].i;
-                profilePressures[profile->getProfile()][WHEEL_REAR_DRIVER] = profile->args16()[WHEEL_REAR_DRIVER].i;
+                profilePressures[profileIdx][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
+                profilePressures[profileIdx][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
+                profilePressures[profileIdx][WHEEL_FRONT_DRIVER] = profile->args16()[WHEEL_FRONT_DRIVER].i;
+                profilePressures[profileIdx][WHEEL_REAR_DRIVER] = profile->args16()[WHEEL_REAR_DRIVER].i;
 
                 profileUpdated = true; // this should be a semaphore and just call it directly but fuck it
                 break;

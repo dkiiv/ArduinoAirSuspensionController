@@ -59,6 +59,14 @@ int main()
     check(stanceMustEnd(STANCE_AXLE_LIFT, N, 10.0f), "axle lift ends in N");
     check(stanceMustEnd(STANCE_NONE, P, 0.0f), "none always ends");
 
+    // Explicit preset loads (AirupQuick / height key / RF) end an active stance; the internal
+    // profile-0 air-out command leaves it alone.
+    check(stanceAfterPresetLoad(STANCE_AIR_OUT, false) == STANCE_NONE, "AirupQuick clears air out stance");
+    check(stanceAfterPresetLoad(STANCE_CHEETAH, false) == STANCE_NONE, "AirupQuick clears cheetah stance");
+    check(stanceAfterPresetLoad(STANCE_AXLE_LIFT, false) == STANCE_NONE, "AirupQuick clears axle lift stance");
+    check(stanceAfterPresetLoad(STANCE_AIR_OUT, true) == STANCE_AIR_OUT, "internal air out keeps stance");
+    check(stanceAfterPresetLoad(STANCE_NONE, false) == STANCE_NONE, "no stance stays none on preset load");
+
     // Stance presets: Low/Medium/High are profiles 1/2/3; profile 0 is the internal air-out path
     // and profile 4 is spare, so stances never read or return to 0/4.
     check(STANCE_PRESET_LOW == 1 && STANCE_PRESET_MED == 2 && STANCE_PRESET_HIGH == 3,

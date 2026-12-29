@@ -10,6 +10,7 @@
 #include "waveshare/board_driver_util.h"
 
 #include <BTOas.h>
+#include <MotionInterlock.h>
 #include <VehicleStatus.h>
 #include <cmath>
 #include <cstdio>
@@ -80,16 +81,38 @@ static void setText(lv_obj_t *l, const char *t)
         lv_label_set_text(l, t);
 }
 
-// "Cheetah stance" -> "Cheetah\nstance" on the tall landscape button, as in the mock.
-static const char *wrapLabel(const char *t, char *buf, size_t n, bool land)
+static int textWidthPx(const char *t, size_t len, const lv_font_t *font)
+{
+    int w = 0;
+    for (size_t i = 0; i < len; i++)
+        w += lv_font_get_glyph_width(font, (uint8_t)t[i], (uint8_t)(i + 1 < len ? t[i + 1] : 0));
+    return w;
+}
+
+// Wrap a label that is wider than the action button, in either orientation. "Cheetah stance" ->
+// "Cheetah\nstance", "Hold to air out" -> "Hold to\nair out" when it would clip.
+static const char *wrapLabel(const char *t, char *buf, size_t n, int maxW)
 {
     const size_t len = strlen(t);
-    if (!land || len <= 8)
+    if (maxW <= 0 || textWidthPx(t, len, &font_mont_30) <= maxW)
         return t;
-    const char *sp = strchr(t + (len / 2 - 2 > 0 ? len / 2 - 2 : 0), ' ');
-    if (!sp || (size_t)(sp - t) >= n)
+    int best = -1, bestScore = 0x7FFFFFFF;
+    for (size_t i = 1; i + 1 < len; i++)
+    {
+        if (t[i] != ' ')
+            continue;
+        const int a = textWidthPx(t, i, &font_mont_30);
+        const int b = textWidthPx(t + i + 1, len - i - 1, &font_mont_30);
+        const int score = a > b ? a : b;
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = (int)i;
+        }
+    }
+    if (best <= 0 || (size_t)best >= n)
         return t;
-    snprintf(buf, n, "%.*s\n%s", (int)(sp - t), t, sp + 1);
+    snprintf(buf, n, "%.*s\n%s", best, t, t + best + 1);
     return buf;
 }
 
@@ -124,7 +147,9 @@ static void keyEventCb(lv_event_t *e)
 {
     const lv_event_code_t code = lv_event_get_code(e);
     const int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (code == LV_EVENT_CLICKED)
+    if (code == LV_EVENT_PRESSED)
+        scrDrive.keyPressed();
+    else if (code == LV_EVENT_CLICKED)
         scrDrive.keyClicked(kKeyPreset[i]);
     else if (code == LV_EVENT_LONG_PRESSED)
         scrDrive.keyLongPressed(kKeyPreset[i]);
@@ -154,9 +179,14 @@ static void settingsEventCb(lv_event_t *e)
         uiOpenSettings();
 }
 
+void ScrDrive::keyPressed()
+{
+    longPress_ = false; // a new gesture: a previous long-press release had no click to consume it
+}
+
 void ScrDrive::keyLongPressed(int profileIndex)
 {
-    suppressClickUntil = millis() + 400u; // the release after a hold must not also load the preset
+    longPress_ = true; // suppress this gesture's release click for the whole gesture
     if (!presetIsKey(profileIndex))
         return; // profiles 0 (air out) and 4 (spare) are not UI save slots
     // Park only, and never while a stance (Air out included) is setting the heights. slot_.stance is
@@ -175,10 +205,13 @@ void ScrDrive::keyLongPressed(int profileIndex)
 
 void ScrDrive::keyClicked(int profileIndex)
 {
+    if (longPress_)
+    {
+        longPress_ = false; // the release after a hold must not also load the preset
+        return;
+    }
     if (!presetIsKey(profileIndex))
         return; // profiles 0 (air out) and 4 (spare) are not UI targets
-    if ((int32_t)(millis() - suppressClickUntil) < 0)
-        return; // this release belongs to a long-press save
     AirupQuickPacket pkt(profileIndex);
     sendRestPacket(&pkt);
     currentPreset = profileIndex + 1;
@@ -243,6 +276,7 @@ void ScrDrive::build()
         keys[i] = box(root, keyX_, keyTop_[i], keyW_, keyH_, C_KEY, C_KEY_BD, 1, 14);
         lv_obj_add_flag(keys[i], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(keys[i], lv_color_hex(C_KEY_DN), LV_PART_MAIN | LV_STATE_PRESSED);
+        lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(keys[i], keyEventCb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         keyLbl[i] = label(keys[i], &font_mont_30, C_TEXT);
@@ -328,6 +362,18 @@ void ScrDrive::cleanup()
     line = riser = tickF = tickR = needleF = needleR = nullptr;
     act = actLbl = fill = msg = setBtn = nullptr;
     manualBtn = nullptr;
+    // A press held through a rebuild must not keep its pressedAt/timers and fire Air out later.
+    dm_ = drive::DriveMode();
+    longPress_ = false;
+    presetHoldUntil_ = 0;
+    wasLinked_ = false;
+    movingLock_ = false;
+    sig_ = 0;
+    mode_ = drive::Mode::Offline;
+    slot_ = drive::Slot();
+    hold_ = 0.0f;
+    linked_ = false;
+    ready_ = false;
     haveSig_ = false;
 }
 
@@ -347,17 +393,27 @@ void ScrDrive::loop()
     drive::Inputs in;
     in.nowMs = now;
     in.linked = linked;
+    bool movingLock = false;
     if (have)
     {
-        in.fresh = vs.fresh;
+        const float mph = vs.speedMs * 2.2369363f;
+        // canCaution or a stale sample age is untrusted data: treat as NoData (no stance button).
+        in.fresh = motionStatusTrusted(vs.fresh, vs.canCaution, vs.ageMs);
         in.speedValid = vs.speedValid;
-        in.speedMph = vs.speedMs * 2.2369363f;
+        in.speedMph = mph;
         in.gearValid = vs.gearValid;
         in.gear = vs.gear;
+        // A fresh vehicle status that says the car is moving closes Manual even when canCaution
+        // degrades the stance mode to NoData.
+        movingLock = motionIsMoving(motionStatusCurrent(vs.fresh, vs.ageMs), vs.gearValid, vs.gear,
+                                    vs.speedValid, mph);
         if (vs.stance == 1) in.carStance = drive::Stance::AirOut;
         else if (vs.stance == 2) in.carStance = drive::Stance::Cheetah;
         else if (vs.stance == 3) in.carStance = drive::Stance::AxleLift;
     }
+    movingLock_ = movingLock;
+    if (movingLock_)
+        closeValves(); // never leave a manually held solenoid open while the car is moving
     dm_.tick(in);
     drive::Request rq;
     while (dm_.takeRequest(rq))
@@ -437,8 +493,9 @@ void ScrDrive::render()
     const bool off = !linked_;
     const bool park = (mode_ == drive::Mode::Park);
     // Manual and Settings are not speed-dependent: keep them in Park and when speed data is lost
-    // (NoData); hidden while offline or while moving with valid data.
-    const bool showParkTools = !off && (mode_ == drive::Mode::Park || mode_ == drive::Mode::NoData);
+    // (NoData); hidden while offline, while moving with valid data, or when a fresh vehicle status
+    // says the car is moving (even if canCaution degraded the mode to NoData).
+    const bool showParkTools = !off && !movingLock_ && (mode_ == drive::Mode::Park || mode_ == drive::Mode::NoData);
 
     // --- height keys ---
     for (int i = 0; i < 3; i++)
@@ -514,7 +571,7 @@ void ScrDrive::render()
         else if (slot_.stance == drive::Stance::Cheetah) label = on ? "End stance" : "Cheetah stance";
         else if (slot_.stance == drive::Stance::AxleLift) label = on ? "Lower axle" : "Axle lift";
         char wrapped[48];
-        setText(actLbl, wrapLabel(label, wrapped, sizeof(wrapped), land_));
+        setText(actLbl, wrapLabel(label, wrapped, sizeof(wrapped), aw - 12));
 
         // Hold progress: red fill rising from the bottom of the button.
         if (holding)

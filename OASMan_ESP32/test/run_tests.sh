@@ -55,4 +55,12 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-sign-compare -O1 \
     ../../ESP32_SHARED_LIBS/src/BTOas.cpp test_web_controller_compat.cpp \
     -lm -o "$OUT7"
 "$OUT7"
+
+OUT8="${TMPDIR:-/tmp}/oasman_motion_interlock_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../../ESP32_SHARED_LIBS/src \
+    test_motion_interlock.cpp \
+    -lm -o "$OUT8"
+"$OUT8"
+
 "$OUT6"

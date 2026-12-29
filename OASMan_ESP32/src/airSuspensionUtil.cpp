@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include "heightHold.h"
+#include "stance.h"
 #include "components/in_use_logic.h"
 #include "components/profile_index.h"
 #pragma region variables
@@ -369,6 +370,9 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
     {
         activeProfileIndex.store((uint8_t)profileIndex);
         activeProfileCommanded.store(true);
+        // An explicit preset load supersedes any active stance; height hold would otherwise keep
+        // applying the stance targets. The internal profile-0 air-out command keeps it.
+        stanceEndForPresetLoad(false);
     }
     // load profile then air up
     ProfileRaw p = readProfile(profileIndex);

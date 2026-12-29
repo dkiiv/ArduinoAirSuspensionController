@@ -4,6 +4,10 @@
 
 #include "ui_scrManual.h"
 #include "ui/ui.h"
+#include "bt/ble.h"
+
+#include <MotionInterlock.h>
+#include <VehicleStatus.h>
 
 LV_FONT_DECLARE(font_mont_30) // title
 LV_FONT_DECLARE(font_mont_20) // values
@@ -61,7 +65,19 @@ static void pillCb(lv_event_t *e)
 static void backCb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED)
-        uiOpenDrive();
+        scrManual.leave();
+}
+
+// Motion interlock: true only when a FRESH vehicle status says gear != P or speed > 0.5 mph.
+// Stale/missing/CAN-cautioned data returns false: the NoData/CAN-loss fallback keeps Manual usable.
+static bool freshVehicleMoving()
+{
+    VehicleStatus vs;
+    if (!getVehicleStatus(vs))
+        return false;
+    if (!motionStatusCurrent(vs.fresh, vs.ageMs))
+        return false;
+    return motionIsMoving(true, vs.gearValid, vs.gear, vs.speedValid, vs.speedMs * 2.2369363f);
 }
 
 void ScrManual::paintArrow(int idx, int dir, bool down)
@@ -83,6 +99,11 @@ void ScrManual::pillEvent(int idx, int dir, lv_event_code_t code)
     const int *bits = (dir == 0) ? d.inBit : d.outBit;
     if (code == LV_EVENT_PRESSED)
     {
+        if (freshVehicleMoving())
+        {
+            leave(); // moving: never open a valve, drop out of Manual
+            return;
+        }
         for (int k = 0; k < d.wheelCount; k++)
             setValveBit(bits[k]);
         paintArrow(idx, dir, true);
@@ -93,6 +114,19 @@ void ScrManual::pillEvent(int idx, int dir, lv_event_code_t code)
             unsetValveBit(bits[k]);
         paintArrow(idx, dir, false);
     }
+}
+
+void ScrManual::leave()
+{
+    closeValves(); // never leave a held solenoid open after leaving Manual
+    for (int i = 0; i < 6; i++)
+    {
+        if (pills[i].up)
+            paintArrow(i, 0, false);
+        if (pills[i].dn)
+            paintArrow(i, 1, false);
+    }
+    uiOpenDrive();
 }
 
 void ScrManual::init(lv_obj_t *parent)
@@ -197,6 +231,11 @@ void ScrManual::init(lv_obj_t *parent)
 
 void ScrManual::loop()
 {
+    if (freshVehicleMoving())
+    {
+        leave(); // the car left Park / started moving: close valves and exit Manual
+        return;
+    }
     // Live values in the active unit (% in height-sensor mode, psi otherwise).
     const bool hs = (*util_configValues._configFlagsBits() & (1 << ConfigFlagsBit::CONFIG_HEIGHT_SENSOR_MODE)) != 0;
     for (int i = 0; i < 6; i++)

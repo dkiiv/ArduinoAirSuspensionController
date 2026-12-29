@@ -22,6 +22,7 @@ public:
     void cleanup() override;
 
     // Touch hooks (called from the LVGL event callbacks).
+    void keyPressed();
     void keyClicked(int profileIndex);
     void keyLongPressed(int profileIndex);
     void actionDown(uint32_t nowMs);
@@ -43,12 +44,13 @@ private:
     lv_obj_t *needleF = nullptr, *needleR = nullptr;
     lv_obj_t *act = nullptr, *actLbl = nullptr, *fill = nullptr, *msg = nullptr, *setBtn = nullptr;
     lv_obj_t *manualBtn = nullptr;
-    uint32_t suppressClickUntil = 0; // a long press (save) is followed by a release; never treat it as a tap
+    bool longPress_ = false; // this key gesture was a long press; its release click must not load
 
     drive::DriveMode dm_;
     uint8_t chosen_ = RIDE_HEIGHT_PRESET_NUMBER; // 0-based preset, follows the car's active profile
     uint32_t presetHoldUntil_ = 0;               // after a tap, keep our choice until the car reports it
     bool wasLinked_ = false;
+    bool movingLock_ = false; // fresh vehicle status says gear != P or speed > 0.5 mph
     bool land_ = true;
     uint32_t sig_ = 0;
     bool haveSig_ = false;

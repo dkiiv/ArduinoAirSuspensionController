@@ -28,3 +28,7 @@ void stanceLoop();
 // Targets (height %, or the preset unit in pressure mode) for the active stance, per corner in
 // WHEEL_* order. False when no stance is on or the controller is not in height-sensor mode.
 bool stanceTargets(float out[4]);
+
+// End an active stance when an explicit preset load takes over (internalAirOut=true is the
+// profile-0 shutdown/e-brake command and leaves the stance alone).
+void stanceEndForPresetLoad(bool internalAirOut);

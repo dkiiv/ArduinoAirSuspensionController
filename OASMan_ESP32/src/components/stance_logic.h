@@ -67,6 +67,14 @@ static inline bool stanceMustEnd(uint8_t stance, uint8_t gear, float mph)
     }
 }
 
+// An explicit preset load (AirupQuick / height key / RF preset) supersedes an active stance.
+// The internal profile-0 air-out command (shutdown / e-brake) is not a preset selection and
+// must leave an active stance alone.
+static inline uint8_t stanceAfterPresetLoad(uint8_t current, bool internalAirOut)
+{
+    return internalAirOut ? current : (uint8_t)STANCE_NONE;
+}
+
 // Height (%) for a level: -1 -> 0, 0 -> low, 1 -> medium, 2 -> high, interpolated between presets.
 // Between -1 and 0 it scales from 0 to low. Above 2 it stays at high. Never negative.
 static inline float stanceLevelToHeight(float level, float low, float med, float high)

@@ -201,6 +201,7 @@ void ui_reinit(void)
         set_brightness(0);
         delay(10);
         lv_obj_t *splashScr = applyRotationAndShowSplashScreen();
+        const SCREEN prevScreen = currentScreen;
         currentScreen = SCREEN_NONE;
         currentScr = nullptr;
         scrDrive.cleanup();
@@ -215,6 +216,14 @@ void ui_reinit(void)
         screens[2] = &scrSettings;
         currentScreen = SCREEN_HOME;
         currentScr = &scrDrive;
+        // Restore the screen the user was on (Drive / Manual / Settings) after the rebuild.
+        // Manual is SCREEN_PRESETS; Settings keeps its selected page via saved_page_index.
+        if (prevScreen == SCREEN_SETTINGS)
+            uiOpenSettings();
+        else if (prevScreen == SCREEN_PRESETS)
+            uiOpenManual();
+        else
+            uiOpenDrive();
         if (splashScr && splashScr != lv_screen_active())
             lv_obj_del(splashScr);
         set_brightness(getBrightnessFloat());
