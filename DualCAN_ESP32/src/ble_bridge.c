@@ -99,8 +99,9 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg);
 
 static int mtu_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint16_t mtu, void *arg)
 {
-    (void)conn_handle;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     ESP_LOGI(TAG, "MTU exchange: status=%d mtu=%u", error ? error->status : -1, mtu);
     if (s.state != BB_MTU)
         return 0;
@@ -141,11 +142,15 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT:
+        if (event->disconnect.conn.conn_handle != s.conn_handle)
+            return 0; // stale disconnect for a previous link
         ESP_LOGW(TAG, "disconnected reason=0x%x", event->disconnect.reason);
         reset_link();
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_RX:
+        if (event->notify_rx.conn_handle != s.conn_handle)
+            return 0;
         if (event->notify_rx.attr_handle == s.rest_val_handle && event->notify_rx.om)
         {
             uint8_t buf[CAN_BRIDGE_BTOAS_SIZE];
@@ -304,8 +309,9 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg)
 static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, const struct ble_gatt_svc *svc,
                   void *arg)
 {
-    (void)conn_handle;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     if (error->status == 0 && svc)
     {
         s.svc_start = svc->start_handle;
@@ -334,8 +340,9 @@ static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
 static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, const struct ble_gatt_chr *chr,
                   void *arg)
 {
-    (void)conn_handle;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     if (error->status == 0 && chr)
     {
         s.rest_def_handle = chr->def_handle;
@@ -351,7 +358,9 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
         }
         s.state = BB_DISC_CCCD;
         s.state_since_ms = now_ms();
-        int rc = ble_gattc_disc_all_dscs(s.conn_handle, s.rest_def_handle + 1, s.svc_end, dsc_cb, NULL);
+        s.cccd_handle = 0;
+        // NimBLE starts descriptor discovery at start_handle + 1 and reports start_handle as chr_val_handle.
+        int rc = ble_gattc_disc_all_dscs(s.conn_handle, s.rest_val_handle, s.svc_end, dsc_cb, NULL);
         if (rc != 0)
         {
             ESP_LOGW(TAG, "descriptor discovery rc=%d", rc);
@@ -364,9 +373,10 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
 static int auth_write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr,
                          void *arg)
 {
-    (void)conn_handle;
     (void)attr;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     if (error->status != 0)
     {
         ESP_LOGW(TAG, "auth write status=%d", error->status);
@@ -399,9 +409,10 @@ static void send_auth(void)
 static int cccd_write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr,
                          void *arg)
 {
-    (void)conn_handle;
     (void)attr;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     if (error->status != 0)
     {
         ESP_LOGW(TAG, "CCCD write status=%d", error->status);
@@ -415,12 +426,14 @@ static int cccd_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
 static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint16_t chr_val_handle,
                   const struct ble_gatt_dsc *dsc, void *arg)
 {
-    (void)conn_handle;
-    (void)chr_val_handle;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     if (error->status == 0 && dsc)
     {
-        if (ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16)
+        // Only the REST characteristic's CCCD; the service has other characteristics with CCCDs too.
+        if (chr_val_handle == s.rest_val_handle &&
+            ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16)
             s.cccd_handle = dsc->handle;
     }
     else if (error->status == BLE_HS_EDONE)
@@ -450,6 +463,7 @@ static void start_disc_svc(void)
     s.state = BB_DISC_SVC;
     s.state_since_ms = now_ms();
     s.svc_start = s.svc_end = 0;
+    s.rest_def_handle = s.rest_val_handle = s.cccd_handle = 0;
     int rc = ble_gattc_disc_svc_by_uuid(s.conn_handle, &OASMAN_SVC_UUID.u, svc_cb, NULL);
     if (rc != 0)
     {
@@ -460,9 +474,10 @@ static void start_disc_svc(void)
 
 static int write_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
 {
-    (void)conn_handle;
     (void)attr;
     (void)arg;
+    if (conn_handle != s.conn_handle)
+        return 0;
     s.write_busy = false;
     if (error->status != 0)
     {

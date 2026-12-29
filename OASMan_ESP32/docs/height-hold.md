@@ -162,9 +162,11 @@ is paused while caution is active.
   (`initPressureGoalAuto` / `Protective` / `Maintain` / `Sensorless` / `RiseOnStart` return false); explicit
   **User** goals are still executed. Height mode checks the tank against the bag before any fill (a tank
   below bag pressure would drain the bag backwards and falsely latch). A fill starting at or below
-  max(min ride, 10 %) may take up to `HEIGHT_VALVE_GUARD_LIFT_MS` (3000 ms) of accumulated valve-open time to
-  lift off without being classed as a fault — this lift-off grace applies to the coarse guard, the fine
-  open-time guard and the fine-stall/blind-budget paths. A reading that moves and then freezes closes the valve and stops the routine without a latch
+  max(min ride, 10 %) may take up to `HEIGHT_VALVE_GUARD_LIFT_MS` (3000 ms) to lift off without being
+  classed as a fault — this lift-off grace applies to the coarse guard, the fine open-time guard and the
+  fine-stall/blind-budget paths. The coarse guard measures elapsed wall-clock time while the valve is
+  continuously open (the guard is re-armed for each new open episode); the fine open-time guard and
+  blind budget accumulate actual valve-open time across separate bursts. A reading that moves and then freezes closes the valve and stops the routine without a latch
   or undo; a vent that started resting on the stops is not latched. The latch clears automatically when
   height mode is turned off or the normalized height reading (`levelValue` / `getSelectedInputValue()`
   in height mode) changes by >= `HEIGHT_SENSOR_FAULT_CLEAR_DELTA` (1 %)

@@ -14,9 +14,9 @@ private:
     bool bopen;
     Solenoid *references[NUM_REFERENCES]; // 4 bags so 4 references
     SemaphoreHandle_t referenceMutex;
+    bool hasAnyReferencesLocked();
 #if SIX_VALVE_MANIFOLD_OPEN_TANK_VALVE_WHEN_COMPRESSOR_IS_RUNNING == true
     bool compressorHold; // when true, valve stays open for compressor filling tank
-    bool hasAnyReferences();
 #endif
 
     bool checkAndAddReference(Solenoid *reference);
@@ -28,6 +28,7 @@ public:
     void open(Solenoid *reference);
     void close(Solenoid *reference);
     bool isOpen();
+    bool hasAnyReferences();
     void preMarkSolenoidAsGoingToOpen(Solenoid *reference);
     void releasePreMarkedReference(Solenoid *reference);
 #if SIX_VALVE_MANIFOLD_OPEN_TANK_VALVE_WHEN_COMPRESSOR_IS_RUNNING == true

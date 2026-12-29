@@ -128,8 +128,9 @@ The decoder is generic. To add a car:
      never become a gear; or set
      `gear_map` explicitly (raw:letter pairs). `VAL_` text like `DI_GEAR_P` works out of the box.
    - `speed_unit`: the bridge needs m/s; set the unit the DBC's scale/offset produces (many DBCs are km/h,
-     some mph). The `[-40|285]` bracket in the DBC bounds the plausibility window (speed min 0, max from
-     the DBC when sane).
+     some mph). The DBC upper bound (`285` in the Tesla DBC) sets the max when sane; the loader overrides
+     the speed minimum to -2.0 m/s regardless of the DBC, and the report accepts values down to -0.14 m/s
+     and clamps them to 0 (more negative rejected).
    - Steering: give the **steering wheel** angle (not road-wheel angle) and set `steer_ratio` to the car's
      steering ratio; set `steer_ratio=1.0` if the DBC signal is already road-wheel angle. `steering_validity`
      and `steering_status` are optional gates; when configured, both must be fresh and equal to the `_ok`

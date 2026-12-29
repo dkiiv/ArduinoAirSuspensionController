@@ -61,8 +61,9 @@ void app_main(void)
     ESP_LOGI(TAG, "DualCAN CAN bridge starting");
 
     // Car profile: /spiffs/profile.cfg + the DBC it names (flashed from DualCAN_ESP32/dbc/ with
-    // `pio run -e esp32-c6 -t uploadfs`). Without it the bridge stays alive (BLE + awake flag) but
-    // decodes no signals.
+    // `pio run -e esp32-c6 -t uploadfs`). Without it the CAN buses still run and the error is logged,
+    // but no signals are decoded and BLE stays disabled unless built with
+    // CAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 (fail-closed provisioning).
     esp_vfs_spiffs_conf_t spiffs_cfg = {
         .base_path = PROFILE_DIR,
         .partition_label = NULL,

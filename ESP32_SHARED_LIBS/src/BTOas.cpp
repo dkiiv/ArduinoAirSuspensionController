@@ -146,16 +146,28 @@ ResetAIPacket::ResetAIPacket()
 StartwebPacket::StartwebPacket(String ssid, String password)
 {
     this->cmd = STARTWEB;
-    strcpy((char *)&this->args[0], ssid.c_str());
-    strcpy((char *)&this->args[50], password.c_str());
+    memset(this->args, 0, sizeof(this->args));
+    strncpy((char *)&this->args[0], ssid.c_str(), 49);
+    strncpy((char *)&this->args[50], password.c_str(), 49);
+    this->args[49] = 0;
+    this->args[99] = 0;
 }
 String StartwebPacket::getSSID()
 {
-    return String((char *)&this->args[0]);
+    // Bounded even if a peer sends a packet without a NUL terminator.
+    size_t len = strnlen((const char *)&this->args[0], 50);
+    char buf[51];
+    memcpy(buf, &this->args[0], len);
+    buf[len] = 0;
+    return String(buf);
 }
 String StartwebPacket::getPassword()
 {
-    return String((char *)&this->args[50]);
+    size_t len = strnlen((const char *)&this->args[50], 50);
+    char buf[51];
+    memcpy(buf, &this->args[50], len);
+    buf[len] = 0;
+    return String(buf);
 }
 
 int ProfilePacket::getProfileIndex()

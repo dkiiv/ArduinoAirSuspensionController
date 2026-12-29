@@ -82,8 +82,8 @@ bool Manifold::canOpenDirectionSixValveThreadSafe(Solenoid *toPreMarkAsOpening) 
     }
     bool ret = true;
     if (toPreMarkAsOpening->getChamberValve() == chamberTank) {
-        // we are trying to open the tank valve. Check if exhaust valve is currently open
-        if (chamberExhaust->isOpen()) {
+        // we are trying to open the tank valve. Check if exhaust valve is open or pre-marked by another wheel
+        if (chamberExhaust->isOpen() || chamberExhaust->hasAnyReferences()) {
             ret = false;
         } else {
             // it's not open to pre-mark the tank chamber that it is going to be selected as the one open
@@ -91,8 +91,8 @@ bool Manifold::canOpenDirectionSixValveThreadSafe(Solenoid *toPreMarkAsOpening) 
             ret = true;
         }
     } else {
-        // similar routine for the opposite, we are trying to open exhaust so check if tank is currently open
-        if (chamberTank->isOpen()) {
+        // similar routine for the opposite, we are trying to open exhaust so check if tank is open or pre-marked
+        if (chamberTank->isOpen() || chamberTank->hasAnyReferences()) {
             ret = false;
         } else {
             chamberExhaust->preMarkSolenoidAsGoingToOpen(toPreMarkAsOpening);

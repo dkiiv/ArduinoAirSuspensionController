@@ -37,7 +37,7 @@ struct VehicleStatus
     uint8_t presetIndex; // active preset, 0-based
     float speedMs;
     uint32_t ageMs; // age of the CAN data when the manifold sent it
-    uint8_t stance; // 0 none, 1 air out, 2 cheetah, 3 axle lift. Reserved: always 0 for now.
+    uint8_t stance; // 0 none, 1 air out, 2 cheetah, 3 axle lift. Live value from stanceGet().
 };
 
 static inline bool vehicleStatusGearKnown(uint8_t gear)
