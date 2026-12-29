@@ -132,7 +132,6 @@ void setupManifold()
 #if EBRAKE_WIRE_FUNCTIONALITY
 
 const int ebrakeSampleSize = AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE == true ? 2 : 20; // when normal ebrake on, use long sample of 20 samples (2 seconds). When doing double lock mode, only take 2 samples (100ms per sample) to make it a bit more snappy on time
-bool ebrakeHistory[ebrakeSampleSize];
 int ebrakeCounter = 0;
 bool ebrakeOn = false;
 
@@ -146,7 +145,10 @@ void ebrakeWireLoop()
 {
     // when e brake is not engaged, the 3.3v through the 10k resistor goes to the esp32. That means we get a high reading when ebrake is off. When ebrake is on, we get a low reading
     bool previousReading = ebrakeOn;
-    sampleReading(ebrakeOn, ebrakeWire->digitalRead() == LOW, ebrakeHistory, ebrakeCounter, ebrakeSampleSize);
+    // Engage after ebrakeSampleSize consecutive LOW samples; release on the first HIGH.
+    // Do not use sampleReading() here: its boolean average treats a single LOW in the window as true.
+    ebrakeCounter = ebrakeWire->digitalRead() == LOW ? (ebrakeCounter < ebrakeSampleSize ? ebrakeCounter + 1 : ebrakeSampleSize) : 0;
+    ebrakeOn = ebrakeCounter >= ebrakeSampleSize;
 
 #if ENABLE_AIR_OUT_ON_SHUTOFF
 #if AIR_OUT_ON_SHUTOFF_DOUBLE_LOCK_MODE

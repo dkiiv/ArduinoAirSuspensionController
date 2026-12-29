@@ -12,9 +12,10 @@ streams them to the OASMan air-suspension manifold over BLE. It never transmits 
   steering angle). The DBC itself (`BO_` / `SG_` / `VAL_` lines) supplies message IDs, bit positions, byte
   order, scaling, SNA raw values and gear value tables. **To change cars you edit files in `dbc/` and
   flash the data partition — no firmware change or recompile.**
-- **Tesla Model 3 / Y profile included for now**: the comma.ai opendbc
-  [`tesla_model3_party.dbc`](https://github.com/commaai/opendbc/blob/master/opendbc/dbc/tesla_model3_party.dbc)
-  is shipped verbatim in `dbc/tesla_model3_party.dbc` (MIT, © comma.ai) and selected by `dbc/profile.cfg`.
+- **Tesla Model 3 / Y profile included for now**: `dbc/tesla_model3_party.dbc` is a trimmed extract
+  from comma.ai's opendbc [`tesla_model3_party.dbc`](https://github.com/commaai/opendbc/blob/master/opendbc/dbc/tesla_model3_party.dbc)
+  (MIT, © comma.ai), keeping only the 3 messages and 4 `VAL_` tables the shipped profile uses; bit
+  positions, scaling, offsets, limits and value names are unchanged from upstream.
 
 ## Where the DBC goes (and how to flash it)
 
@@ -23,7 +24,7 @@ Everything car-specific lives in **`DualCAN_ESP32/dbc/`**:
 ```
 DualCAN_ESP32/dbc/
 ├── profile.cfg              ← selects the DBC + says which DBC signal is speed / gear / steering + car geometry
-└── tesla_model3_party.dbc   ← comma.ai opendbc Tesla Model 3 / Y DBC (plain .dbc, unmodified)
+└── tesla_model3_party.dbc   ← trimmed comma.ai opendbc extract for the Tesla Model 3 / Y profile
 ```
 
 > **Shipped `profile.cfg` is a placeholder and will not connect out of the box:** it has
@@ -170,63 +171,19 @@ enforcement), a 10-entry `VAL_` fixture (`test/fixtures/valmany/`), a first-SNA-
 (`test/fixtures/twosna/`), and strict `gear_map` fixtures (`test/fixtures/gearmap*/`), so at least
 one "other make" path and the DBC parser edge cases are exercised on every test run.
 
-## Lateral acceleration (derived from steering + speed + wheelbase)
+## Wire protocol, provisioning and security
 
-The manifold wants a roll expectation while driving; the bridge derives it from the car geometry in
-`profile.cfg` using the kinematic bicycle model:
+See [`../OASMan_ESP32/docs/can-bridge.md`](../OASMan_ESP32/docs/can-bridge.md) for the complete wire
+protocol (`CANREPORT` v3 layout, auth role/key, exact 104-byte REST packets, MTU/GATT timeouts,
+single-bridge rule), fail-closed provisioning requirements, BLE security limitations, vehicle-on/freshness
+semantics and diagnostics. The shared packet layout lives in
+`../ESP32_SHARED_LIBS/src/CanBridgeProtocol.h`.
 
-```
-a_lat = v^2 * tan(steering_wheel_angle_deg / steer_ratio * pi/180) / wheelbase_m   [m/s^2]
-```
-
-- Uses the **steering wheel angle** from the DBC divided by `steer_ratio` (steering wheel degrees per
-  road-wheel degree) and `wheelbase_m` in metres.
-- Sign follows steering sign; positive/negative doesn't matter for roll magnitude, keep the DBC sign.
-- Reported only when speed valid **and** steering valid **and** `wheelbase_m > 0.1` **and**
-  `steer_ratio > 0.5`; otherwise `LAT_ACCEL_VALID` flag is clear.
-- Sent in `CANREPORT` v3 as `i16` LE at offset 16, units 0.01 m/s² (e.g. 1217 = 12.17 m/s²), clamped to
-  ±327.67 m/s². It is an advisory/expected value from a simple kinematic model — no tire slip, no
-  suspension geometry, no lateral load transfer; good enough as a roll expectation, not a traction metric.
-
-## Wire protocol (shared header: `ESP32_SHARED_LIBS/src/CanBridgeProtocol.h`)
-
-The manifold's existing GATT server is used; no new GATT service.
-
-1. Scan for a device advertising **both** the expected local name (`ble_name=` exact, else the `OASMan`
-   prefix) **and** the OASMan service UUID `679425c8-d3b4-4491-9eb2-3e3d15b625f0`; connect, exchange MTU
-   (must be ≥ 107), discover the OASMan service and its REST characteristic
-   `f573f13f-b38e-415e-b8f0-59a6a19a4e02`.
-2. Subscribe to REST notifications (auth response arrives there), then write an `AUTHPACKET` (cmd 22) with
-   the manifold passkey (`CAN_BRIDGE_PASSKEY`, default `202778` = `BLE_PASSKEY` in `user_defines.h`; if the
-   passkey was changed in the manifold app/NVS, build the bridge with `-D CAN_BRIDGE_PASSKEY=<value>`), a
-   role byte `args[8] = 1` (CAN bridge), and the 32-bit bridge auth key `args[9..12]` LE (default
-   `0x4F41534D` = `CAN_BRIDGE_DEFAULT_KEY`, override per vehicle with `-D CAN_BRIDGE_AUTH_KEY=0x...` on
-   either build and/or `bridge_key=` here; the profile value wins on DualCAN and the macro is the
-   fallback when `bridge_key=` is absent). The manifold requires that key for the bridge role (a UI
-   client that sets the role byte without it is rejected), accepts only one bridge, and records the
-   connection as the CAN bridge: it is **excluded from `getBLEConnectedClientCount()`** (not a phone/UI
-   client) and its vehicle state drives `isVehicleOn()` (vehicle-on) instead of the phone connection.
-3. Every 100 ms write a `CANREPORT` packet (cmd 40) to REST. CANREPORT/auth writes from the bridge are
-   exactly 104 bytes; the manifold also accepts two legacy short app string commands (BROADCASTNAME,
-   UPDATESTATUSREQUEST) but rejects every other short/truncated write:
-
-| args offset | Type | Field |
-|---|---|---|
-| 0 | u8 | version = 3 |
-| 1 | u8 | flags: bit0 awake, bit1 speed valid, bit2 gear valid, bit3 steering valid, bit4 CAN0 alive, bit5 CAN1 alive, bit6 lateral accel valid |
-| 2 | u8 | gear (1=P 2=R 3=N 4=D; 0 unknown) |
-| 4 | u16 LE | speed, 0.01 m/s |
-| 6 | i16 LE | steering angle, 0.1 deg |
-| 8 | u32 LE | seq (bridge uptime ms) |
-| 12 | u32 LE | uptime ms |
-| 16 | i16 LE | lateral acceleration, 0.01 m/s² (v²·tan(steer/ratio)/wheelbase) |
-| 18 | u16 LE | sample_age_ms: age of the oldest CAN sample in this report (end-to-end freshness) |
-
-`awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
-valid while a decoded frame is younger than 700 ms (leaving room for the 100 ms report cadence inside the
-manifold's 1 s end-to-end budget). The report layer accepts speed values down to -0.14 m/s (standstill
-noise / reverse) and clamps them to 0. Validity, SNA raw values, range checks, signal bit-fit and
-message-DLC checks are all enforced in the decoder/state (see `test/test_vehicle_state.c`).
+Provisioning summary for this board: `dbc/profile.cfg` must set a unique `ble_name=` (1..8 chars,
+matching the manifold's saved `bleName`, not `OASMan`) and a unique non-zero bridge key that is not the
+default (`bridge_key=` wins over `-DCAN_BRIDGE_AUTH_KEY=...`), and the manifold must be built with the
+matching non-default `-DCAN_BRIDGE_AUTH_KEY`; the shipped profile is a non-connecting placeholder. For a
+deliberate bench session only, build both sides with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
 
 ## Build, flash, test
 
@@ -260,41 +217,6 @@ decoded values every 10 s. On the board:
 - Verify with a real drive: speed matches the touchscreen, gear follows P/R/N/D, steering sign follows the
   wheel.
 
-- **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg`
-  sets a unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact
-  manifold saved `bleName`, not the shared default `OASMan`) and the effective bridge key is unique
-  and non-zero (not `CAN_BRIDGE_DEFAULT_KEY`). The effective key is `bridge_key=` from
-  `profile.cfg` when present, otherwise the compile-time `CAN_BRIDGE_AUTH_KEY` (the profile loader
-  defaults `bridge_key` to that macro), so `bridge_key=` may be omitted when the firmware is built
-  with a non-default, non-zero `-DCAN_BRIDGE_AUTH_KEY=...`; the shipped `dbc/profile.cfg` is a
-  non-connecting placeholder (`ble_name=CHG-0000`, `bridge_key=0x00000000`, which overrides any
-  build-flag key). Build the manifold with the matching non-default
-  `-DCAN_BRIDGE_AUTH_KEY=0x...` (the manifold rejects the bridge role unless its build uses that
-  matching non-default key) and set its saved `bleName` to the same name. The manifold also rejects
-  BLE names longer than 8 chars. For a deliberate bench/setup session only, build both with
-  `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
-- **BLE transport security (residual risk):** the GATT link is not bonded/encrypted; the UI passkey,
-  bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. On the manifold,
-  auth responses are scrubbed to just the result (passkey/role/bridge key not echoed), bridge handles
-  cannot read characteristics, and auth packets are not serial-dumped; `STARTWEB` packets (Wi-Fi
-  SSID/password) are also excluded from the serial dump, so the shared REST read buffer and serial
-  log do not leak those secrets to an authed UI client; the residual risk is the unencrypted transport
-  itself. Implement bonded LE Secure Connections or an authenticated challenge/session before trusting
-  it in hostile RF environments.
-- **CAN message integrity:** `DI_speed` (CRC) and `SCCM_steeringAngleSensor` (checksum/counter) fields in
-  the Tesla DBC are **not validated** by the decoder. SNA, message DLC, signal freshness (700 ms) and
-  plausibility ranges are checked, but plausible corrupted/replayed frames are accepted. Do not rely on
-  this bridge as protection against corrupted or replayed CAN traffic until per-message CRC/counter checks
-  are implemented; treat CAN as trusted-wire input.
-- **Passkey alignment:** bridge default `CAN_BRIDGE_PASSKEY` (202778) now matches the shared
-  `BLE_PASSKEY` default in `ESP32_SHARED_LIBS/src/user_defines.h` (202778, same as `origin/tesla`). If the
-  manifold passkey was changed in the app/NVS, rebuild the bridge with `-DCAN_BRIDGE_PASSKEY=<value>`.
-  The upstream mobile app default is still 202777; this 202778 default is a Tesla-branch choice and is
-  documented to be reverted to 202777 before an upstream PR (with the DualCAN build matching).
-- **Manifold opt-in:** the manifold must be built with `ENABLE_CAN_BRIDGE 1` in `user_defines.h` for the
-  bridge role / CANREPORT / height-hold integration to be active; `0` is the intended upstream-PR default
-  (shared branch fixes such as REST write-length validation and advertisement refresh remain active).
-
 ## Not yet done / next
 
 - Uploading a DBC over BLE/USB from the phone app (currently the DBC is dropped into `dbc/` and flashed with
@@ -310,7 +232,7 @@ decoded values every 10 s. On the board:
 | File | Purpose |
 |---|---|
 | `dbc/profile.cfg` | car profile: DBC file, signal→role mapping with bus, units, gear map, wheelbase, steer ratio |
-| `dbc/tesla_model3_party.dbc` | comma.ai opendbc Tesla Model 3 / Y DBC (MIT), unmodified |
+| `dbc/tesla_model3_party.dbc` | trimmed comma.ai opendbc Tesla Model 3 / Y extract (MIT), 3 used messages + 4 VAL_ tables |
 | `src/CanBridgeProtocol.h` (in `ESP32_SHARED_LIBS/src/`) | packet constants + encode/decode, shared with the manifold |
 | `src/signal_decode.c/.h` | DBC-style Intel/Motorola bit extraction, signed/scale/offset, SNA + range checks |
 | `src/dbc_parser.c/.h` | minimal DBC reader (`BO_`, `SG_`, `VAL_`); fills signal definitions + value tables |

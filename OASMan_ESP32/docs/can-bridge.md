@@ -184,8 +184,9 @@ not yet. Multi-byte values are little-endian.
 | 22-23 | age of the CAN data when sent, u16, ms |
 | 24 | live stance (`stanceGet()`): 0 none, 1 air out, 2 cheetah, 3 axle lift |
 
-Without fresh bridge data, awake, gear, speed, age and the valid flags are all 0. On the controller,
-`getVehicleStatus()` returns false when the link is down or the last status packet is older than 1 s.
+Without fresh bridge data, awake, gear, speed, age and the valid flags are all 0. The stock Wireless
+controller does not currently display this block; compatible firmware that reads it should treat a missing
+or stale status (older than 1 s) as unavailable.
 
 ## Vehicle-on semantics (only when `ENABLE_CAN_BRIDGE 1`)
 
