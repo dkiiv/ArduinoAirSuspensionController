@@ -213,7 +213,9 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             return;
         BTOasPacket *pkt = (BTOasPacket *)pData;
         log_i("Rest packet received: %i", pkt->cmd);
-        if (pkt->cmd == AUTHPACKET && btNotifyAuthLengthOk(length))
+        if (!btNotifyCommandLengthOk(pkt->cmd, length))
+            return;
+        if (pkt->cmd == AUTHPACKET)
         {
             timeoutMS = millis() + 5000;
             log_i("Auth packet received");
@@ -228,8 +230,6 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             {
             case PRESETREPORT:
             {
-                if (!btNotifyPresetLengthOk(length))
-                    break;
                 PresetPacket *profile = (PresetPacket *)pkt;
                 const int profileIdx = profile->getProfile();
                 if (!profileIndexValid(profileIdx, MAX_PROFILE_COUNT))
@@ -245,15 +245,11 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
                 break;
             }
             case GETCONFIGVALUES:
-                if (!btNotifyFullPacketLengthOk(length))
-                    break;
                 timeoutMS = millis() + 5000;
                 memcpy(util_configValues.args, pkt->args, sizeof(BTOasPacket::args));
                 *util_configValues._setValues() = true;
                 break;
             case UPDATESTATUSREQUEST:
-                if (!btNotifyFullPacketLengthOk(length))
-                    break;
                 timeoutMS = millis() + 5000;
                 memcpy(util_statusRequestPacket.args, pkt->args, sizeof(BTOasPacket::args));
                 util_statusRequestPacket._setStatus = true;

@@ -45,25 +45,23 @@ static void onTabChanged(uint32_t tabIndex) {
 static lv_obj_t *driveScreen = nullptr;
 static lv_obj_t *settingsScreen = nullptr;
 static lv_obj_t *manualScreen = nullptr;
-static void prepScreen(lv_obj_t *s)
+static lv_obj_t *createScreen()
 {
+    lv_obj_t *s = lv_obj_create(NULL);
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_border_width(s, 0, 0);
     lv_obj_set_style_pad_all(s, 0, 0);
+    lv_obj_set_style_bg_color(s, lv_color_hex(0x0A0B0D), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    return s;
 }
 // Build the drive screen and the Settings screen (the legacy settings page, full screen, with a
 // Back button added here). Loads the drive screen.
 static void uiEnsureScreens()
 {
-    driveScreen = lv_obj_create(NULL);
-    prepScreen(driveScreen);
-    lv_obj_set_style_bg_color(driveScreen, lv_color_hex(0x0A0B0D), 0);
-    lv_obj_set_style_bg_opa(driveScreen, LV_OPA_COVER, 0);
+    driveScreen = createScreen();
     scrDrive.init(driveScreen);
-    settingsScreen = lv_obj_create(NULL);
-    prepScreen(settingsScreen);
-    lv_obj_set_style_bg_color(settingsScreen, lv_color_hex(0x0A0B0D), 0);
-    lv_obj_set_style_bg_opa(settingsScreen, LV_OPA_COVER, 0);
+    settingsScreen = createScreen();
     scrSettings.init(settingsScreen);
     // Back to the drive screen. Row geometry shared with the section dropdown in
     // ui_scrSettings.cpp and with harness.cpp (WASM): left third of the top row.
@@ -86,10 +84,7 @@ static void uiEnsureScreens()
     lv_obj_center(bl);
     lv_obj_move_foreground(back);
     // Manual control: restyled six-pill screen (own Back pill, same OEM+ theme).
-    manualScreen = lv_obj_create(NULL);
-    prepScreen(manualScreen);
-    lv_obj_set_style_bg_color(manualScreen, lv_color_hex(0x0A0B0D), 0);
-    lv_obj_set_style_bg_opa(manualScreen, LV_OPA_COVER, 0);
+    manualScreen = createScreen();
     scrManual.init(manualScreen);
     lv_screen_load(driveScreen);
 }

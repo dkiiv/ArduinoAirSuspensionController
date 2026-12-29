@@ -286,17 +286,10 @@ void beginSaveData()
     _SaveData.screenRotation.load("screenRotation", 0);
     _SaveData.autoRotate.load("autoRotate", true);
     _SaveData.wakeOnMovement.load("wakeOnMove", true);
-    // Theme colors - using default purple/lavender theme values
-#if ENABLE_DRIVE_UI
-    // OEM+ palette: one blue accent, slate secondary, near-black.
-    _SaveData.themeColorLight.load("themeColorLight", 0x4C8DFF);
-    _SaveData.themeColorDark.load("themeColorDark", 0x0A0B0D);
-    _SaveData.themeColorMedium.load("themeColorMedium", 0x2A3038);
-#else
-    _SaveData.themeColorLight.load("themeColorLight", THEME_COLOR_OCEAN_BLUE_LIGHT);
-    _SaveData.themeColorDark.load("themeColorDark", THEME_COLOR_OCEAN_BLUE_DARK);
-    _SaveData.themeColorMedium.load("themeColorMedium", THEME_COLOR_OCEAN_BLUE_MEDIUM);
-#endif
+    // Theme colors - using default purple/lavender theme values (OEM+ palette when drive UI is on)
+    _SaveData.themeColorLight.load("themeColorLight", ENABLE_DRIVE_UI ? 0x4C8DFF : THEME_COLOR_OCEAN_BLUE_LIGHT);
+    _SaveData.themeColorDark.load("themeColorDark", ENABLE_DRIVE_UI ? 0x0A0B0D : THEME_COLOR_OCEAN_BLUE_DARK);
+    _SaveData.themeColorMedium.load("themeColorMedium", ENABLE_DRIVE_UI ? 0x2A3038 : THEME_COLOR_OCEAN_BLUE_MEDIUM);
     _SaveData.swipeNavigation.load("swipeNav", false);
     _SaveData.showBattery.load("showBattery", true);
     _SaveData.presetButtonCount.load("presetBtnCount", MAX_PROFILE_COUNT);

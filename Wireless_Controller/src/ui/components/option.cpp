@@ -304,20 +304,11 @@ Option::Option(lv_obj_t *parent, OptionType type, const char *text, OptionValue 
         lv_obj_set_style_pad_right(this->text, scaledX(16), LV_PART_MAIN);
         lv_obj_set_align(this->text, LV_ALIGN_LEFT_MID);
 
-#if ENABLE_DRIVE_UI
         // OEM+ dark: dark card button with a hairline border, white text.
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(0x16181B), LV_PART_MAIN);
-        lv_obj_set_style_border_color(this->text, lv_color_hex(0x24272B), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(0x0F1113), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
-        lv_obj_set_style_border_color(this->text, lv_color_hex(0x1B1E21), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
-#else
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);    // bg
-        lv_obj_set_style_border_color(this->text, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN); // border
-
-        // disabled colors
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);     // bg
-        lv_obj_set_style_border_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED); // border
-#endif
+        lv_obj_set_style_bg_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x16181B : THEME_COLOR_LIGHT), LV_PART_MAIN);
+        lv_obj_set_style_border_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x24272B : THEME_COLOR_DARK), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x0F1113 : THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
+        lv_obj_set_style_border_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x1B1E21 : THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
 
         lv_obj_add_flag(this->text, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE));
         lv_obj_add_event_cb(this->text, ui_clicked_button, LV_EVENT_ALL, this);
@@ -377,14 +368,11 @@ Option::Option(lv_obj_t *parent, OptionType type, const char *text, OptionValue 
         lv_obj_set_style_opa(this->rightHandObj, LV_OPA_TRANSP, LV_PART_CURSOR | (lv_style_selector_t)LV_STATE_FOCUSED);
         // lv_obj_set_event_cb(this->rightHandObj, ta_event_handler);
 
-#if ENABLE_DRIVE_UI
         // OEM+ dark: dark field with a hairline border instead of a bright filled box.
-        lv_obj_set_style_bg_color(this->rightHandObj, lv_color_hex(0x16181B), LV_PART_MAIN);
-        lv_obj_set_style_border_color(this->rightHandObj, lv_color_hex(0x24272B), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(this->rightHandObj, lv_color_hex(ENABLE_DRIVE_UI ? 0x16181B : THEME_COLOR_LIGHT), LV_PART_MAIN);
+        lv_obj_set_style_border_color(this->rightHandObj, lv_color_hex(ENABLE_DRIVE_UI ? 0x24272B : THEME_COLOR_DARK), LV_PART_MAIN);
+#if ENABLE_DRIVE_UI
         lv_obj_set_style_radius(this->rightHandObj, 10, LV_PART_MAIN);
-#else
-        lv_obj_set_style_bg_color(this->rightHandObj, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);    // bg
-        lv_obj_set_style_border_color(this->rightHandObj, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN); // border
 #endif
         lv_obj_set_style_text_color(this->rightHandObj, lv_color_hex(0xFFFFFF), LV_PART_MAIN);           // text
         lv_obj_set_style_text_color(this->rightHandObj, lv_color_hex(0xE0E0E0), LV_PART_TEXTAREA_PLACEHOLDER); // placeholder

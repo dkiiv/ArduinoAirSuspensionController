@@ -41,11 +41,12 @@ void alertValueUpdated()
 const char *test = "";
 extern bool isConnectedToManifold();
 
-// Right-align the SSID dropdown's open list to the dropdown's right edge and clamp its width
-// to the screen, so long network names don't run off the right side. LVGL opens the list
-// left-aligned (LV_ALIGN_OUT_BOTTOM_LEFT) with a content-wide list, which overflows for long
-// SSIDs; call this right after the list opens to fix it.
-static void alignWifiSsidList(lv_obj_t *dropdown)
+// Right-align a dropdown's open list to the dropdown's right edge and clamp its width to the
+// screen, so long labels/network names don't run off the right side. LVGL opens the list
+// left-aligned with a content-wide list; call this right after it opens. keepOpenDirection
+// preserves whether LVGL dropped the list up or down (compare absolute coords, since the list is
+// parented to the screen but the dropdown is not); otherwise align below the dropdown.
+static void alignDropdownList(lv_obj_t *dropdown, int margin, bool keepOpenDirection)
 {
     lv_obj_t *list = lv_dropdown_get_list(dropdown);
     if (!list)
@@ -53,7 +54,6 @@ static void alignWifiSsidList(lv_obj_t *dropdown)
 
     lv_obj_update_layout(list);
 
-    const int margin = scaledX(10);
     const int maxW = getScreenWidth() - margin * 2;
     int w = lv_obj_get_width(list);
     if (w > maxW)
@@ -63,37 +63,14 @@ static void alignWifiSsidList(lv_obj_t *dropdown)
         w = ddW;
     lv_obj_set_width(list, w);
 
-    // Preserve whether LVGL decided to drop the list up or down (compare absolute coords,
-    // since the list is parented to the screen but the dropdown is not).
-    lv_area_t listCoords, ddCoords;
-    lv_obj_get_coords(list, &listCoords);
-    lv_obj_get_coords(dropdown, &ddCoords);
-    const bool openedUp = listCoords.y1 < ddCoords.y1;
-    lv_obj_align_to(list, dropdown, openedUp ? LV_ALIGN_OUT_TOP_RIGHT : LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 0);
-}
-
-// Keep the section dropdown's open list inside the screen and right-aligned with the dropdown.
-// The list is parented to the screen and LVGL widens it to its content, so a long label in
-// portrait (dropdown starts ~1/3 across) would run off the right edge without this. Runs on
-// RELEASED, after LVGL's own handler has opened/positioned the list.
-static void alignSectionDropdownList(lv_obj_t *dropdown)
-{
-    lv_obj_t *list = lv_dropdown_get_list(dropdown);
-    if (!list)
-        return;
-
-    lv_obj_update_layout(list);
-
-    const int margin = 6;
-    const int maxW = getScreenWidth() - margin * 2;
-    int w = lv_obj_get_width(list);
-    if (w > maxW)
-        w = maxW;
-    const int ddW = lv_obj_get_width(dropdown);
-    if (w < ddW)
-        w = ddW;
-    lv_obj_set_width(list, w);
-    lv_obj_align_to(list, dropdown, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 0);
+    lv_align_t align = LV_ALIGN_OUT_BOTTOM_RIGHT;
+    if (keepOpenDirection) {
+        lv_area_t listCoords, ddCoords;
+        lv_obj_get_coords(list, &listCoords);
+        lv_obj_get_coords(dropdown, &ddCoords);
+        align = listCoords.y1 < ddCoords.y1 ? LV_ALIGN_OUT_TOP_RIGHT : LV_ALIGN_OUT_BOTTOM_RIGHT;
+    }
+    lv_obj_align_to(list, dropdown, align, 0, 0);
 }
 
 // Current page tracking
@@ -403,7 +380,7 @@ void ScrSettings::init(lv_obj_t *parent)
     lv_obj_add_event_cb(dropdown, [](lv_event_t *e) {
         lv_obj_t *dd = lv_event_get_target_obj(e);
         if (lv_dropdown_is_open(dd))
-            alignSectionDropdownList(dd);
+            alignDropdownList(dd, 6, false);
     }, LV_EVENT_RELEASED, this);
 
     lv_obj_t *pages_container = lv_obj_create(menu_container);
@@ -1057,7 +1034,7 @@ void ScrSettings::init(lv_obj_t *parent)
     {
         lv_obj_t *dd = lv_event_get_target_obj(e);
         if (lv_dropdown_is_open(dd))
-            alignWifiSsidList(dd);
+            alignDropdownList(dd, scaledX(10), true);
     }, LV_EVENT_RELEASED, this);
 
     // Kick off an async WiFi scan when the dropdown is opened.
@@ -1245,7 +1222,7 @@ void ScrSettings::loop()
             {
                 lv_dropdown_close(this->ui_wifiSSID->rightHandObj);
                 lv_dropdown_open(this->ui_wifiSSID->rightHandObj);
-                alignWifiSsidList(this->ui_wifiSSID->rightHandObj);
+                alignDropdownList(this->ui_wifiSSID->rightHandObj, scaledX(10), true);
             }
 
             WiFi.scanDelete();

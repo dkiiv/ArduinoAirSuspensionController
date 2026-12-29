@@ -34,7 +34,7 @@ using drive::presetIsKey;
 // OEM+ dark theme (same palette as the mock / the PDF deck): near-black canvas, dark cards with a
 // hairline border, one blue accent for targets and the off-state outline, white for the selection and
 // the needles. Red = Air out, yellow = a temporary stance; dark + coloured border while that stance is on.
-static const uint32_t C_BG = 0x0A0B0D, C_TEXT = 0xF4F6F7, C_DIM = 0xA0A6AC, C_DIS = 0x5B6167;
+static const uint32_t C_TEXT = 0xF4F6F7, C_DIM = 0xA0A6AC, C_DIS = 0x5B6167;
 static const uint32_t C_KEY = 0x16181B, C_KEY_BD = 0x24272B, C_ACCENT = 0x4C8DFF, C_SEL = 0xF2F4F6, C_INK = 0x0C0E10;
 static const uint32_t C_KEY_DN = 0x262A2E, C_OFF_BG = 0x0F1113, C_OFF_BD = 0x1B1E21;
 static const uint32_t C_RAIL = 0x30353A, C_MARK = 0x6A7178, C_NEEDLE = 0xEDEFF1, C_RISER = 0x4A5157, C_AMBER = 0xFFB020;

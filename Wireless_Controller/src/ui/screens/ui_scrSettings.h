@@ -105,7 +105,6 @@ struct SettingsTopRowGeometry
     int x;        // left margin (Back pill x)
     int y;        // top margin (row top)
     int h;        // row height (Back and dropdown identical)
-    int gap;      // gap between Back and dropdown
     int backW;
     int dropdownX;
     int dropdownW;
@@ -117,10 +116,10 @@ inline SettingsTopRowGeometry settingsTopRowGeometry(int screenW)
     g.x = 6;
     g.y = 6;
     g.h = 44;
-    g.gap = 6;
-    const int usableW = screenW - g.x * 2 - g.gap;
+    const int gap = 6;
+    const int usableW = screenW - g.x * 2 - gap;
     g.backW = usableW / 3;
-    g.dropdownX = g.x + g.backW + g.gap;
+    g.dropdownX = g.x + g.backW + gap;
     g.dropdownW = usableW - g.backW;
     return g;
 }
