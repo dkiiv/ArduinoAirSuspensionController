@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static int find_wanted(const char *name, const char *const *names, int n)
 {
@@ -56,11 +57,10 @@ static int parse_val_pairs(char *p, dbc_signal_t *sig)
         else
             raw = (uint64_t)v;
 
-        { // search the untruncated text, case-insensitively: "sna"/"Sna" mark SNA just like "SNA"
+        { // search the untruncated text, case-insensitively: "sna"/"Sna" mark SNA like "SNA"
             bool sna = false;
             for (const char *z = text_start; z + 3 <= q; z++)
-                if (toupper((unsigned char)z[0]) == 'S' && toupper((unsigned char)z[1]) == 'N' &&
-                    toupper((unsigned char)z[2]) == 'A') { sna = true; break; }
+                if (strncasecmp(z, "SNA", 3) == 0) { sna = true; break; }
             // First SNA wins: a signal with two SNA texts must keep rejecting the
             // first raw value, not silently drop it for the later one.
             if (sna && sig->sna_raw == SIGNAL_NO_SNA)
@@ -242,8 +242,7 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
                         if (parse_val_pairs(p, &out[i]) != 0)
                         {
                             if (err && errlen)
-                                snprintf(err, errlen, "VAL_ table for %s exceeds DBC_VAL_MAX (%d) entries", name,
-                                         DBC_VAL_MAX);
+                                snprintf(err, errlen, "VAL_ table for %s exceeds DBC_VAL_MAX (%d) entries", name, DBC_VAL_MAX);
                             fclose(f);
                             return -1;
                         }

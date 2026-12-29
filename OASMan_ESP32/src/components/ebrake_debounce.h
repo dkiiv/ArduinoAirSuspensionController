@@ -1,8 +1,6 @@
 #pragma once
 
-// One e-brake wire sample step. The wire is active-low: `low` is true when it reads LOW
-// (brake engaged). Engage only after `sampleSize` consecutive LOW samples; any HIGH resets
-// the count, so the first HIGH releases immediately.
+// One active-low e-brake wire sample: N consecutive LOW engage, first HIGH releases.
 struct EbrakeDebounceState
 {
     int counter;

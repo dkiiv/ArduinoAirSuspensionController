@@ -63,55 +63,43 @@ static void upper_str(char *s)
         *s = (char)toupper((unsigned char)*s);
 }
 
-// Whole-token decimal integer: digits only (no sign, no hex/octal prefix, no trailing junk).
-// A leading zero on a multi-digit token is rejected, mirroring gear_map's octal trap.
-static bool parse_u32_decimal(const char *s, uint32_t *out)
+// Whole-token u32: decimal digits (no sign/leading zero) or 0x-prefixed hex.
+static bool parse_u32_whole(const char *s, bool hex, uint32_t *out)
 {
-    if (!s || !*s || *s == '-' || *s == '+')
+    if (!s || !*s)
         return false;
-    if (s[0] == '0' && s[1] != '\0')
+    if (hex && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        s += 2;
+    else if (!hex && s[0] == '0' && s[1])
+        return false;
+    if (!*s)
         return false;
     for (const char *c = s; *c; c++)
-        if (!isdigit((unsigned char)*c))
+        if (!(hex ? isxdigit((unsigned char)*c) : isdigit((unsigned char)*c)))
             return false;
     errno = 0;
     char *end = NULL;
-    unsigned long long v = strtoull(s, &end, 10);
-    if (!end || *end != '\0' || errno == ERANGE || v > 0xFFFFFFFFULL)
+    unsigned long long v = strtoull(s, &end, hex ? 16 : 10);
+    if (!end || *end || errno == ERANGE || v > UINT32_MAX)
         return false;
     *out = (uint32_t)v;
     return true;
 }
 
-// Whole-token decimal float: optional sign, digits with optional fraction (or .digits),
-// optional exponent. Rejects hex floats, inf/nan and trailing junk that atof() would accept.
+// Whole-token float: finite decimal syntax only (rejects hex floats, inf/nan, trailing junk).
 static bool parse_double_whole(const char *s, double *out)
 {
     if (!s || !*s)
         return false;
-    const char *c = s;
-    if (*c == '+' || *c == '-')
-        c++;
-    bool digits = false;
-    while (isdigit((unsigned char)*c)) { c++; digits = true; }
-    if (*c == '.')
+    bool digit = false;
+    for (const char *c = s; *c; c++)
     {
-        c++;
-        while (isdigit((unsigned char)*c)) { c++; digits = true; }
-    }
-    if (!digits)
-        return false;
-    if (*c == 'e' || *c == 'E')
-    {
-        c++;
-        if (*c == '+' || *c == '-')
-            c++;
-        bool edigits = false;
-        while (isdigit((unsigned char)*c)) { c++; edigits = true; }
-        if (!edigits)
+        if (isdigit((unsigned char)*c))
+            digit = true;
+        else if (*c != '+' && *c != '-' && *c != '.' && *c != 'e' && *c != 'E')
             return false;
     }
-    if (*c != '\0')
+    if (!digit)
         return false;
     errno = 0;
     char *end = NULL;
@@ -122,44 +110,14 @@ static bool parse_double_whole(const char *s, double *out)
     return true;
 }
 
-// bridge_key: 0x/0X hex digits or plain decimal digits, whole token only, <= UINT32_MAX.
-// Preserves the shipped hex form (0x12345678, 0x00000000); rejects 0x123Z and octal traps.
-static bool parse_bridge_key(const char *s, uint32_t *out)
-{
-    if (!s || !*s || *s == '-' || *s == '+')
-        return false;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
-    {
-        if (!s[2])
-            return false;
-        for (const char *c = s + 2; *c; c++)
-            if (!isxdigit((unsigned char)*c))
-                return false;
-        errno = 0;
-        char *end = NULL;
-        unsigned long long v = strtoull(s, &end, 16);
-        if (!end || *end != '\0' || errno == ERANGE || v > 0xFFFFFFFFULL)
-            return false;
-        *out = (uint32_t)v;
-        return true;
-    }
-    return parse_u32_decimal(s, out);
-}
-
-// gear_map letter: exactly one letter or the full word (case-insensitive). Trailing junk
-// such as "PX" or "PARKX" is rejected instead of matching on the first character only.
+// gear_map token: exactly one letter or its full word (case-insensitive).
 static uint8_t gear_code_from_map_token(const char *g)
 {
-    if (!g || !*g)
-        return 0;
-    if (strcasecmp(g, "P") == 0 || strcasecmp(g, "PARK") == 0)
-        return CAN_GEAR_P;
-    if (strcasecmp(g, "R") == 0 || strcasecmp(g, "REVERSE") == 0)
-        return CAN_GEAR_R;
-    if (strcasecmp(g, "N") == 0 || strcasecmp(g, "NEUTRAL") == 0)
-        return CAN_GEAR_N;
-    if (strcasecmp(g, "D") == 0 || strcasecmp(g, "DRIVE") == 0)
-        return CAN_GEAR_D;
+    static const char *const tok[4][2] = {{"P", "PARK"}, {"R", "REVERSE"}, {"N", "NEUTRAL"}, {"D", "DRIVE"}};
+    static const uint8_t code[4] = {CAN_GEAR_P, CAN_GEAR_R, CAN_GEAR_N, CAN_GEAR_D};
+    for (int i = 0; g && i < 4; i++)
+        if (strcasecmp(g, tok[i][0]) == 0 || strcasecmp(g, tok[i][1]) == 0)
+            return code[i];
     return 0;
 }
 
@@ -301,7 +259,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         else if (strcmp(k, "bitrate_kbps") == 0)
         {
             uint32_t b = 0;
-            if (!parse_u32_decimal(v, &b) || (b != 125 && b != 250 && b != 500 && b != 1000))
+            if (!parse_u32_whole(v, false, &b) || (b != 125 && b != 250 && b != 500 && b != 1000))
             {
                 if (err && errlen)
                     snprintf(err, errlen, "bitrate_kbps must be 125, 250, 500 or 1000");
@@ -373,7 +331,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         {
             // Base 10, whole token only (mirrors gear_map): base 0 read "010" as 8.
             uint32_t n = 0;
-            if (!parse_u32_decimal(v, &n))
+            if (!parse_u32_whole(v, false, &n))
             {
                 if (err && errlen)
                     snprintf(err, errlen, "bad %s= line", k);
@@ -409,7 +367,8 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         else if (strcmp(k, "bridge_key") == 0)
         {
             uint32_t key = 0;
-            if (!parse_bridge_key(v, &key))
+            const bool hexKey = v[0] == '0' && (v[1] == 'x' || v[1] == 'X');
+            if (!parse_u32_whole(v, hexKey, &key))
             {
                 if (err && errlen)
                     snprintf(err, errlen, "bad bridge_key= line");

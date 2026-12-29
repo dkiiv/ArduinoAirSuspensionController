@@ -252,9 +252,9 @@ void ScrDrive::build()
     {
         keyX_ = 8; keyW_ = 200; keyH_ = 96; keyTop_[0] = 8; keyTop_[1] = 112; keyTop_[2] = 216;
         scaleX_ = 216; scaleY_ = 8; lineH_ = 280; pts_[0] = 284; pts_[1] = 248; pts_[2] = 144; pts_[3] = 40;
-        // Park: Air out 172x220, then an 8 px gutter to a row of two 82x76 tool buttons (8 px
-        // between them too) — the tools are no longer flush against Air out or each other.
-        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 304; actHPark_ = 220;
+        // Tools (Manual + Settings) are always available: reserve a row of two 82x76 buttons
+        // under the action area (8 px gutters) in every mode.
+        actX_ = 300; actY_ = 8; actW_ = 172; actH_ = 220;
         manX_ = 300; manY_ = 236; manW_ = 82; manH_ = 76;
         setX_ = 390; setY_ = 236; setW_ = 82; setH_ = 76;
     }
@@ -262,9 +262,9 @@ void ScrDrive::build()
     {
         keyX_ = 12; keyW_ = 212; keyH_ = 108; keyTop_[0] = 12; keyTop_[1] = 128; keyTop_[2] = 244;
         scaleX_ = 232; scaleY_ = 12; lineH_ = 316; pts_[0] = 316; pts_[1] = 274; pts_[2] = 158; pts_[3] = 42;
-        // Park portrait: Air out 214x104, 8 px gutter, then two 74x48 tool buttons stacked with
-        // an 8 px gap (they used to touch Air out and each other).
-        actX_ = 12; actY_ = 364; actW_ = 296; actH_ = 104; actHPark_ = 104;
+        // Portrait: reserve the 74 px tool column beside the action area (8 px gutter) in every
+        // mode; the two 74x48 buttons stack with an 8 px gap.
+        actX_ = 12; actY_ = 364; actW_ = 214; actH_ = 104;
         manX_ = 234; manY_ = 364; manW_ = 74; manH_ = 48;
         setX_ = 234; setY_ = 420; setW_ = 74; setH_ = 48;
     }
@@ -321,8 +321,9 @@ void ScrDrive::build()
     lv_obj_add_flag(msg, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(msg, LV_OBJ_FLAG_CLICKABLE);
 
-    // Park-only: Manual (icon only: two stacked chevrons, raise or lower) and Settings (gear),
-    // sharing 25 % of the action area under / beside Air out.
+    // Reserved tool area: Manual (icon only: two stacked chevrons, raise or lower) and Settings
+    // (gear), sharing 25 % of the action area under / beside it. Settings is always visible; Manual
+    // is hidden only while fresh vehicle data says the car is moving.
     manualBtn = box(root, manX_, manY_, manW_, manH_, C_KEY, C_KEY_BD, 1, 14);
     lv_obj_add_flag(manualBtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(manualBtn, manualEventCb, LV_EVENT_CLICKED, NULL);
@@ -349,7 +350,6 @@ void ScrDrive::build()
     lv_obj_set_style_text_color(sg, lv_color_hex(C_ICON), 0);
     lv_label_set_text(sg, LV_SYMBOL_SETTINGS);
     lv_obj_center(sg);
-    lv_obj_add_flag(setBtn, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ScrDrive::cleanup()
@@ -493,11 +493,10 @@ void ScrDrive::loop()
 void ScrDrive::render()
 {
     const bool off = !linked_;
-    const bool park = (mode_ == drive::Mode::Park);
-    // Manual and Settings are not speed-dependent: keep them in Park and when speed data is lost
-    // (NoData); hidden while offline, while moving with valid data, or when a fresh vehicle status
-    // says the car is moving (even if canCaution degraded the mode to NoData).
-    const bool showParkTools = !off && !movingLock_ && (mode_ == drive::Mode::Park || mode_ == drive::Mode::NoData);
+    // Settings is always reachable. Manual is fail-open on missing CAN data, but a fresh vehicle
+    // status that says the car is moving hides it (the manual screen's motion interlock also
+    // refuses to open valves on fresh moving data).
+    const bool showManual = !movingLock_;
 
     // --- height keys ---
     for (int i = 0; i < 3; i++)
@@ -542,16 +541,6 @@ void ScrDrive::render()
     disp(act, hasAction);
     if (hasAction)
     {
-        // In Park the button is shorter / narrower to make room for Settings.
-        if (park)
-        {
-            if (land_) lv_obj_set_size(act, actW_, actHPark_);
-            else lv_obj_set_size(act, actW_ - 82, actH_); // portrait: 214 of 296 wide
-        }
-        else
-        {
-            lv_obj_set_size(act, actW_, actH_);
-        }
         const int aw = lv_obj_get_width(act), ah = lv_obj_get_height(act);
         const bool air = (slot_.stance == drive::Stance::AirOut);
         const bool on = slot_.engaged;
@@ -604,17 +593,13 @@ void ScrDrive::render()
     disp(msg, note[0] != '\0');
     if (note[0])
     {
-        // Centre it in the action area the button would occupy. With the Park tools visible that is
-        // the 75 % area (landscape 172x228, portrait 218x104), so it never sits under the tools.
-        lv_obj_set_width(msg, (showParkTools && !land_) ? (actW_ - 82) : actW_);
+        // Centre it in the action area; the tool row/column is reserved, so it never sits under it.
         lv_obj_update_layout(msg);
-        const int areaH = (showParkTools && land_) ? actHPark_ : actH_;
         const int mh = lv_obj_get_height(msg);
-        lv_obj_set_y(msg, actY_ + (areaH - mh) / 2);
+        lv_obj_set_y(msg, actY_ + (actH_ - mh) / 2);
     }
 
-    disp(setBtn, showParkTools);
-    disp(manualBtn, showParkTools);
+    disp(manualBtn, showManual);
 }
 
 #endif /* !SCREEN_MODE_CIRCLE */

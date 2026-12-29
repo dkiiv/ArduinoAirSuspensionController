@@ -27,18 +27,24 @@ The scale between the keys and the button shows where the car is: a line with fo
 heights (commanded preset plus spot twist); they read as one line when the car is level and split in
 a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
 
-**Park tools (icons only, no words):** shown in Park and whenever speed data is lost (NoData); they are
-not speed-dependent. Hidden while moving with valid data, or while offline. In NoData both screens
-stay fully usable (Manual drives the valves over BLE only), so the suspension can still be controlled
-if the CAN bridge fails. The action area splits 75 % / 12.5 % / 12.5 %.
-Landscape (right column 172 x 304): Air out is 172 x 220 and two 82 x 76 tool buttons sit under it (8 px gutters).
-Portrait (bottom band 296 x 104): Air out is 296 x 104 and two 74 x 48 tool buttons are stacked beside it (8 px gap).
+**Tools (icons only, no words):** the tool area is reserved in every mode and the action area splits
+75 % / 12.5 % / 12.5 %. **Settings** is always available, including while offline or when CAN data is
+missing. **Manual** is offered whenever it is safe (offline, in Park, or with NoData — any gear when
+CAN data is missing or untrusted) and is hidden only while fresh vehicle data says the car is moving;
+the manual screen's motion interlock also refuses to open valves on fresh moving data. In NoData both
+screens stay fully usable (Manual drives the valves over BLE only), so the suspension can still be
+controlled if the CAN bridge fails.
+Landscape (right column 172 x 220 plus the 82 x 76 tool row): the action button is 172 x 220 and two
+82 x 76 tool buttons sit under it (8 px gutters).
+Portrait (bottom band 296 x 104): the action button is 214 x 104 and two 74 x 48 tool buttons are
+stacked beside it (8 px gap).
 - **Manual** shows two stacked chevrons (LV_SYMBOL_UP over LV_SYMBOL_DOWN: raise or lower) and opens
   the upstream manual-control screen
   full screen, with a Back button top-left: the six hold-to-move pills (front driver, front axle,
   front passenger / rear driver, rear axle, rear passenger) that drive the valves directly through the
   valve-control characteristic, exactly as the old Home tab did. Like upstream it works whenever the
-  screen is connected; it is reached from Park.
+  screen is connected; it is offered from the drive screen except while fresh data says the car is
+  moving.
 - **Settings** opens the legacy Settings screen full-screen with a Back button top-left.
 - **Saving a preset:** press and HOLD (about 0.4 s) a height key (High, Medium or Low) while in Park.
   The current sensor heights are saved to that preset (`SAVECURRENTPRESSURESTOPROFILE`) and the screen
@@ -86,7 +92,7 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
 - **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
   linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
   `prefers-reduced-motion`; the firmware sets positions directly.
-- **Touch:** primary keys are about 31 x 15 mm (portrait 45 x 23 mm); the Park tool buttons are
+- **Touch:** primary keys are about 31 x 15 mm (portrait 45 x 23 mm); the tool buttons are
   secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
 - **Manual screen:** rebuilt to match the drive screen (`ui_scrManual.*`): own Back pill, centred title,
   six dark pill cards with up/down chevrons and a centre band showing the corner/axle name and live
@@ -130,8 +136,8 @@ hold then drops to its fill-only caution behaviour, so nothing vents on untruste
   Otherwise the manifold refuses every stance request (the screen may still offer a button; the
   request is ignored). Pressure mode is not supported.
 - **Not connected / no speed data**: the screen shows "Not connected" (heights disabled) or
-  "No speed data" (no action button, heights still usable). Rejecting stale data can only remove
-  buttons, never add one.
+  "No speed data" (no action button, heights still usable). Rejecting stale data can only remove the
+  action button, never add one; Settings stays available and Manual stays fail-open.
 
 ## Build
 
@@ -172,7 +178,8 @@ On-device test plan (each step should FAIL on the old firmware, so the result is
 7. Drive with the CAN bridge powered off (or pull it): pass = action button disappears, "No speed
    data" shows, and any active stance ends without venting. Reconnect: pass = returns to normal and
    a stance returns to its preset height.
-8. Open Settings from Park, change something, press Back: pass = returns to the drive screen.
+8. Open Settings (available in every mode, including offline/NoData), change something, press Back:
+   pass = returns to the drive screen.
 9. Rotate the device if auto-rotate is on: pass = screen rebuilds in the other orientation.
 10. Tap a height key while a stance is on: pass = loads that preset and ends the stance.
 11. Park: tap Manual. Pass = the six pills appear (front/rear driver and passenger, plus both axles);

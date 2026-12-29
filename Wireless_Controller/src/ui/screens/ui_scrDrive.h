@@ -58,7 +58,7 @@ private:
     // geometry, chosen in build() from the screen orientation
     int keyX_, keyW_, keyH_, keyTop_[3];
     int scaleX_, scaleY_, lineH_, pts_[4]; // pts_: y inside the scale area for levels -1, 0, 1, 2
-    int actX_, actY_, actW_, actH_, actHPark_;
+    int actX_, actY_, actW_, actH_;
     int setX_, setY_, setW_, setH_;
     int manX_, manY_, manW_, manH_;
 

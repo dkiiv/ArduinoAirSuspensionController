@@ -136,8 +136,7 @@ void addAuthed(hci_con_handle_t conn_id)
 }
 static void releaseBleHeldValves(hci_con_handle_t conn_id);
 static AuthThrottle s_authThrottle;
-// Last successful WAITING-auth time per handle (millis()); UPDATEKEY requires a
-// fresh entry for the same handle (see auth_gates.h / UPDATEKEY_FRESH_AUTH_WINDOW_MS).
+// Last successful WAITING-auth time per handle (millis()) for UPDATEKEY freshness.
 static std::map<hci_con_handle_t, uint32_t> lastWaitingAuthMs;
 void addCanBridge(hci_con_handle_t conn_id)
 {
@@ -362,9 +361,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             rxRestPacket.cmd != BTOasIdentifier::AUTHPACKET &&
             rxRestPacket.cmd != BTOasIdentifier::STARTWEB)
             rxRestPacket.dump();
-        // WAITING-auth throttle BEFORE any packet handling: a throttled auth must
-        // not reach runReceivedPacket (which handles UPDATEKEY) first, and the
-        // attempt must not be counted (so the lock is not extended).
+        // WAITING-auth throttle BEFORE any packet handling, and without counting the
+        // attempt (so an ignored attempt never extends the lockout).
         if (rxRestPacket.cmd == BTOasIdentifier::AUTHPACKET &&
             ((AuthPacket *)&rxRestPacket)->getBleAuthResult() == AuthResult::AUTHRESULT_WAITING &&
             !s_authThrottle.isAllowed(con_handle, (uint32_t)millis()))
@@ -443,9 +441,8 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                         }
                     }
 #else
-                    // CAN-bridge feature disabled: UI-role auth only. A bridge-role
-                    // auth fails closed (same rejection as a bad passkey) instead of
-                    // silently becoming a plain UI client whose CANREPORTs drop.
+                    // CAN-bridge disabled: bridge-role auth fails closed instead of
+                    // silently becoming a UI client whose CANREPORTs drop.
                     if (!bridgeRoleAuthAllowedWhenBridgeDisabled(
                             rxRestPacket.args8()[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS].i))
                     {
@@ -1045,10 +1042,8 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
     case BTOasIdentifier::AUTHPACKET:
         if (((AuthPacket *)packet)->getBleAuthResult() == AuthResult::AUTHRESULT_UPDATEKEY)
         {
-            // Passkey rotation requires BOTH: the rate limit (and not auth-locked)
-            // AND a fresh proof of the old passkey -- a successful WAITING auth
-            // on THIS handle within UPDATEKEY_FRESH_AUTH_WINDOW_MS. A live
-            // authenticated session alone (e.g. stolen/shared) must not suffice.
+            // Passkey rotation needs BOTH the rate limit/not-locked AND a successful
+            // WAITING auth on THIS handle within UPDATEKEY_FRESH_AUTH_WINDOW_MS.
             auto freshAuth = lastWaitingAuthMs.find(con_handle);
             const bool freshProof = freshAuth != lastWaitingAuthMs.end() &&
                 updateKeyFreshAuthAllowed(true, freshAuth->second, (uint32_t)millis());
