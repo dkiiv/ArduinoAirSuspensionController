@@ -96,4 +96,33 @@ public:
 extern ScrSettings scrSettings;
 extern std::vector<ble_addr_t> authblacklist;
 
+// Single source of truth for the Settings screen top row (drive UI only). The Back pill (created
+// by ui.cpp in the firmware and harness.cpp in the WASM emulator) and the section dropdown (built
+// in ui_scrSettings.cpp) share these exact numbers: one row at the same y/height, Back = left
+// third of the usable width, dropdown = right two thirds, even 6 px margin and gap.
+struct SettingsTopRowGeometry
+{
+    int x;        // left margin (Back pill x)
+    int y;        // top margin (row top)
+    int h;        // row height (Back and dropdown identical)
+    int gap;      // gap between Back and dropdown
+    int backW;
+    int dropdownX;
+    int dropdownW;
+};
+
+inline SettingsTopRowGeometry settingsTopRowGeometry(int screenW)
+{
+    SettingsTopRowGeometry g;
+    g.x = 6;
+    g.y = 6;
+    g.h = 44;
+    g.gap = 6;
+    const int usableW = screenW - g.x * 2 - g.gap;
+    g.backW = usableW / 3;
+    g.dropdownX = g.x + g.backW + g.gap;
+    g.dropdownW = usableW - g.backW;
+    return g;
+}
+
 #endif /* ui_scrSettings_h */

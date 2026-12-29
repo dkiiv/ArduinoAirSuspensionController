@@ -287,9 +287,16 @@ void beginSaveData()
     _SaveData.autoRotate.load("autoRotate", true);
     _SaveData.wakeOnMovement.load("wakeOnMove", true);
     // Theme colors - using default purple/lavender theme values
+#if ENABLE_DRIVE_UI
+    // OEM+ palette: one blue accent, slate secondary, near-black.
+    _SaveData.themeColorLight.load("themeColorLight", 0x4C8DFF);
+    _SaveData.themeColorDark.load("themeColorDark", 0x0A0B0D);
+    _SaveData.themeColorMedium.load("themeColorMedium", 0x2A3038);
+#else
     _SaveData.themeColorLight.load("themeColorLight", THEME_COLOR_OCEAN_BLUE_LIGHT);
     _SaveData.themeColorDark.load("themeColorDark", THEME_COLOR_OCEAN_BLUE_DARK);
     _SaveData.themeColorMedium.load("themeColorMedium", THEME_COLOR_OCEAN_BLUE_MEDIUM);
+#endif
     _SaveData.swipeNavigation.load("swipeNav", false);
     _SaveData.showBattery.load("showBattery", true);
     _SaveData.presetButtonCount.load("presetBtnCount", MAX_PROFILE_COUNT);
@@ -597,7 +604,16 @@ bool isKeyboardHidden()
 void onBLEConnectionCompleted()
 {
     sendConfigValuesPacket(false);   // sends a request of the manifold to send out the manifolds save data
+#if ENABLE_DRIVE_UI
+    // The drive screen's scale is built from all preset values (air out, Low, Medium, High).
+    for (int i = 0; i < MAX_PROFILE_COUNT; i++)
+    {
+        PresetPacket pkt(i, 0, 0, 0, 0);
+        sendRestPacket(&pkt);
+    }
+#else
     requestPreset();                 // sends a request of the manifold to send out the current presets values
+#endif
     sendUpdateStatusRequestPacket(); // sends a request of the manifold to send out the current update status
 }
 
