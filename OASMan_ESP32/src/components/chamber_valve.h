@@ -29,6 +29,7 @@ public:
     void close(Solenoid *reference);
     bool isOpen();
     void preMarkSolenoidAsGoingToOpen(Solenoid *reference);
+    void releasePreMarkedReference(Solenoid *reference);
 #if SIX_VALVE_MANIFOLD_OPEN_TANK_VALVE_WHEN_COMPRESSOR_IS_RUNNING == true
     void setCompressorHold(bool hold);
 #endif

@@ -26,6 +26,12 @@ DualCAN_ESP32/dbc/
 └── tesla_model3_party.dbc   ← comma.ai opendbc Tesla Model 3 / Y DBC (plain .dbc, unmodified)
 ```
 
+> **Shipped `profile.cfg` is a placeholder and will not connect out of the box:** it has
+> `ble_name=CHG-0000` and `bridge_key=0x00000000`. The bridge loads the DBC and keeps decoding CAN
+> frames, but provisioning is fail-closed, so BLE stays disabled until you set a unique `ble_name`
+> (1..8 chars, matching the manifold's saved BLE name) and a non-zero, non-default `bridge_key`
+> (matching the manifold's `-DCAN_BRIDGE_AUTH_KEY`). See **Provisioning** below.
+
 The folder is the PlatformIO data directory (`data_dir = dbc` in `platformio.ini`). It is flashed into the
 board's SPIFFS partition (`spiffs`, 0x210000, 1.875 MB) as a filesystem image; at boot the firmware mounts
 `/spiffs` and loads `/spiffs/profile.cfg` and the DBC file it names:
@@ -104,10 +110,13 @@ The decoder is generic. To add a car:
    - Signal syntax is `Name,bus`; the bus is not in the DBC, so you must know (or try `any`) which bus
      carries each message. CAN0 and CAN1 are both listened to (11-bit standard data frames only; 29-bit
      extended IDs are ignored).
-   - The DBC parser reads `BO_`, `SG_` and `VAL_` lines: Intel (`@1`) and Motorola (`@0`) byte order,
-     unsigned/signed, scale/offset, `[min|max]` range, and `VAL_` raw→text tables. `VAL_` texts containing
-     `SNA` set the SNA raw value. Multiplexed signals (`SG_ ... m1 :` / `M :`) are skipped. If a signal
-     name appears in several messages only the first match is used — pick unique signal names.
+   - The DBC parser reads `BO_`, `SG_` and `VAL_` lines in two passes (so `VAL_` tables may appear
+     before the `SG_` definitions): Intel (`@1`) and Motorola (`@0`) byte order, unsigned/signed,
+     scale/offset, `[min|max]` range, and `VAL_` raw→text tables. `VAL_` texts containing `SNA` set the
+     SNA raw value. Multiplexed signals (`SG_ ... m1 :` / `M :`) are skipped. If a signal name appears in
+     several messages only the first match is used — pick unique signal names. A received frame shorter
+     than the `BO_` declared message DLC invalidates its signals even if the signal bits happen to fit
+     (frames longer than the declared DLC are tolerated).
    - Speed is required; gear and steering are optional. A configured signal missing from the DBC is a
      load error (printed on serial; the profile is invalid and the bridge keeps CAN alive but disables
      BLE, like any unprovisioned profile).
@@ -133,11 +142,12 @@ The decoder is generic. To add a car:
    ```
    profile: tesla_model3_party.dbc (DI_vehicleSpeed) bitrate=500 kbps wheelbase=2.875 m steer_ratio=12.00
      speed bus=0 gear=DI_gear(g4) steering=SCCM_steeringAngle+validity+status
-   bus0 rx=... bus1 rx=... ble=ready flags=0x6f speed=1111 gear=4 steer=123 latacc=45
+   bus0 rx=... bus1 rx=... ble=ready flags=0x7f speed=1111 gear=4 steer=123 latacc=45
    ```
 
-   `flags=0x4f` etc. shows which roles are valid (bit0 awake, bit1 speed, bit2 gear, bit3 steering,
-   bit4/5 bus0/1 alive, bit6 lateral accel). If the log shows `car profile load failed: ...`, fix
+   `flags=0x7f` shows all roles valid (bit0 awake, bit1 speed, bit2 gear, bit3 steering, bit4/5
+   bus0/1 alive, bit6 lateral accel); with a live CAN stream the bus-alive and awake bits are set, so
+   the full mask is `0x7f` (e.g. `0x6f`/`0x4f` are not reachable combinations for a real stream). If the log shows `car profile load failed: ...`, fix
    `profile.cfg`/DBC and re-flash `uploadfs`. If a signal stays invalid while driving, check the bus number
    in `profile.cfg` first, then the DBC bit layout.
 5. **Verify in the car** against the touchscreen: speed matches, gear follows P/R/N/D, steering sign
@@ -145,8 +155,10 @@ The decoder is generic. To add a car:
    both left/right directions use the same sign convention).
 
 The test suite includes a synthetic non-Tesla fixture (`test/fixtures/generic/`: Motorola speed in mph,
-signed steering on `any` bus, single-letter `VAL_` gear texts) so at least one "other make" path is
-exercised on every test run.
+signed steering on `any` bus, single-letter `VAL_` gear texts) plus an edge-case fixture and a
+`VAL_`-before-`SG_` fixture (`test/fixtures/valfirst/`, also using a 4-byte message to cover DLC
+enforcement), so at least one "other make" path and the DBC parser edge cases are exercised on every
+test run.
 
 ## Lateral acceleration (derived from steering + speed + wheelbase)
 
@@ -203,8 +215,8 @@ The manifold's existing GATT server is used; no new GATT service.
 `awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
 valid while a decoded frame is younger than 700 ms (leaving room for the 100 ms report cadence inside the
 manifold's 1 s end-to-end budget). Speed values down to -0.14 m/s (standstill noise / reverse) are accepted
-and clamped to 0. Validity, SNA raw values, range checks and DLC checks are
-all enforced in the decoder (see `test/test_vehicle_state.c`).
+and clamped to 0. Validity, SNA raw values, range checks, signal bit-fit and message-DLC checks are
+all enforced in the decoder/state (see `test/test_vehicle_state.c`).
 
 ## Build, flash, test
 
@@ -219,7 +231,8 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-94 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture and the edge-case fixture.
+102 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture, the edge-case fixture
+and the `VAL_`-before-`SG_` / message-DLC fixture.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -239,14 +252,21 @@ decoded values every 10 s. On the board:
 - **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg` sets a
   unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact manifold
   saved `bleName`, not the shared default `OASMan`) and a unique non-zero `bridge_key=` (not
-  `CAN_BRIDGE_DEFAULT_KEY`); build the manifold with the matching `-DCAN_BRIDGE_AUTH_KEY=0x...` and set
-  its saved `bleName` to the same name. The manifold also rejects BLE names longer than 8 chars. For a
+  `CAN_BRIDGE_DEFAULT_KEY`); the shipped `dbc/profile.cfg` is a non-connecting placeholder
+  (`ble_name=CHG-0000`, `bridge_key=0x00000000`). Build the manifold with the matching
+  `-DCAN_BRIDGE_AUTH_KEY=0x...` (or its build-default) and set its saved `bleName` to the same name;
+  the bridge sends `bridge_key=` from `profile.cfg` (the `CAN_BRIDGE_AUTH_KEY` macro is only a fallback
+  when `bridge_key=` is omitted). The manifold also rejects BLE names longer than 8 chars. For a
   deliberate bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
 - **BLE transport security (residual risk):** the GATT link is not bonded/encrypted; the UI passkey,
-  bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. Implement bonded LE
-  Secure Connections or an authenticated challenge/session before trusting it in hostile RF environments.
+  bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. On the manifold,
+  auth responses are scrubbed to just the result (passkey/role/bridge key not echoed), bridge handles
+  cannot read characteristics, and auth packets are not serial-dumped, so the shared REST read buffer
+  does not leak secrets to an authed UI client; the residual risk is the unencrypted transport itself.
+  Implement bonded LE Secure Connections or an authenticated challenge/session before trusting it in
+  hostile RF environments.
 - **CAN message integrity:** `DI_speed` (CRC) and `SCCM_steeringAngleSensor` (checksum/counter) fields in
-  the Tesla DBC are **not validated** by the decoder. SNA, DLC, replay/repeat freshness (1 s) and
+  the Tesla DBC are **not validated** by the decoder. SNA, message DLC, signal freshness (700 ms) and
   plausibility ranges are checked, but plausible corrupted/replayed frames are accepted. Do not rely on
   this bridge as protection against corrupted or replayed CAN traffic until per-message CRC/counter checks
   are implemented; treat CAN as trusted-wire input.
@@ -283,5 +303,6 @@ decoded values every 10 s. On the board:
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
 | `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 94 host checks (real opendbc DBC + generic + edge fixtures) |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 102 host checks (real opendbc DBC + generic + edge + valfirst fixtures) |
 | `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |
+| `test/fixtures/valfirst/` | `VAL_`-before-`SG_` DBC + 4-byte message fixture used by the host tests |

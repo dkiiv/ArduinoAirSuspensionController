@@ -381,6 +381,7 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         d->name = p->names[s];
         d->bus = (s == CP_SPEED) ? speed.bus : (s == CP_GEAR) ? gear.bus : (s == CP_STEER) ? steer.bus : (s == CP_STEER_VALIDITY) ? sval.bus : sstat.bus;
         d->msg_id = fs->msg_id;
+        d->msg_dlc = fs->dlc;
         d->start_bit = fs->start_bit;
         d->bit_len = fs->bit_len;
         d->big_endian = fs->big_endian;

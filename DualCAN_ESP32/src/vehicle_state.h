@@ -9,7 +9,7 @@
 #include "CanBridgeProtocol.h"
 #include "car_profile.h"
 
-#define VS_SIGNAL_STALE_MS 1000u // a signal older than this is not valid
+#define VS_SIGNAL_STALE_MS 700u // a signal older than this is not valid (leaves 300 ms of the manifold 1000 ms freshness budget)
 #define VS_BUS_ALIVE_MS 1000u    // a bus with no frame for this long is not alive
 #define VS_AWAKE_MS 3000u        // no frame on either bus for this long -> car asleep
 

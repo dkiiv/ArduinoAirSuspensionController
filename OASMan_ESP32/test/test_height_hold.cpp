@@ -824,6 +824,30 @@ static void test_stop_pause_hysteresis(void)
     p.in.speedMs = 2.0f;
     p.tick();
     check(p.last.want[0], "correction resumes above drive threshold");
+
+    // Dropping directly from >0.5 m/s into the 0.2-0.5 m/s band also sets the stop-pause.
+    Sim q;
+    q.in.speedMs = 2.0f;
+    q.run(10);
+    q.in.height[0] = 90.0f;
+    bool gotQ = false;
+    for (int i = 0; i < 40 && !gotQ; i++)
+    {
+        q.tick();
+        if (q.last.want[0])
+            gotQ = true;
+    }
+    q.in.speedMs = 0.3f;
+    bool sawInBand = false;
+    for (int i = 0; i < 15; i++) // 3 s > cooldown: pause (not cooldown) must hold
+    {
+        q.tick();
+        sawInBand |= q.last.want[0];
+    }
+    check(gotQ && !sawInBand, "direct >0.5 -> 0.2-0.5 band pauses corrections");
+    q.in.speedMs = 2.0f;
+    q.tick();
+    check(q.last.want[0], "correction resumes after the band when speed exceeds 0.5");
 }
 
 static void test_floor_and_caution_twist(void)
@@ -864,6 +888,73 @@ static void test_floor_and_caution_twist(void)
           "after CAUTION: stale twist dropped, flat targets re-measured");
 }
 
+static void test_min_ride_no_starvation(void)
+{
+    printf("min-ride blocked does not starve other below-target corners\n");
+    // Normal path: corner 0 below min ride, corner 1 below target (min-ride fill assumed blocked).
+    Sim s;
+    s.in.height[0] = 18.0f;
+    s.in.height[1] = 42.0f;
+    s.tick();
+    check(s.last.want[0] && s.last.onlyAirUp[0] && s.last.reason[0] == HH_REASON_MIN_RIDE && s.last.goal[0] >= 21,
+          "normal: min-ride output preserved alongside other corrections");
+    check(s.last.want[1] && s.last.onlyAirUp[1] && s.last.goal[1] == 50 && s.last.reason[1] == HH_REASON_HOLD,
+          "normal: other below-target corner fills in the same tick");
+
+    // Activity still blocks other corners (min-ride output itself stays immediate).
+    Sim a;
+    a.in.anyActive = true;
+    a.in.height[0] = 18.0f;
+    a.in.height[1] = 42.0f;
+    a.tick();
+    check(a.last.want[0] && a.last.reason[0] == HH_REASON_MIN_RIDE && !a.last.want[1],
+          "normal: active goal still blocks other corners");
+    a.in.anyActive = false;
+    a.tick();
+    check(!a.last.want[1], "normal: grace period after activity still respected");
+    bool sawSecond = false;
+    for (int i = 0; i < 8; i++) // > HH_ACTIVE_GRACE_MS
+    {
+        a.tick();
+        sawSecond |= a.last.want[1];
+    }
+    check(a.last.want[0] && sawSecond, "normal: other corner proceeds after grace while min-ride persists");
+
+    // CAUTION path: same behaviour, air-up only.
+    Sim c;
+    c.in.canCaution = true;
+    c.in.height[0] = 18.0f;
+    c.in.height[1] = 42.0f;
+    c.tick();
+    check(c.last.state == HH_CAUTION && c.last.want[0] && c.last.onlyAirUp[0] &&
+              c.last.reason[0] == HH_REASON_MIN_RIDE && c.last.goal[0] >= 21,
+          "caution: min-ride output preserved alongside other fills");
+    check(c.last.want[1] && c.last.onlyAirUp[1] && c.last.goal[1] == 50,
+          "caution: other below-target corner fills in the same tick");
+}
+
+static void test_floor_above_height_max(void)
+{
+    printf("floor clamp when min-ride floor exceeds height max\n");
+    Sim s;
+    s.in.heightMax = 15.0f;
+    for (int i = 0; i < HH_CORNERS; i++)
+    {
+        s.in.minRide[i] = 20.0f; // floor 21 % > heightMax 15 %
+        s.in.targetPreset[i] = 0.0f;
+        s.in.height[i] = 50.0f; // not below min ride, so normal high-target vent path
+    }
+    bool saw = false;
+    for (int k = 0; k < 20 && !saw; k++)
+    {
+        s.tick();
+        saw = s.last.want[0];
+    }
+    bool ok = saw && s.last.goal[0] <= 15;
+    check(ok, "corner target capped to heightMax (never returns floor > max)");
+    check(s.last.reason[0] == HH_REASON_HIGH && s.last.goal[0] == 15, "vent goal uses the capped target");
+}
+
 static void test_disabled(void)
 {
     printf("disabled / off\n");
@@ -899,6 +990,8 @@ int main(void)
     test_stop_timer_hysteresis();
     test_stop_pause_hysteresis();
     test_floor_and_caution_twist();
+    test_min_ride_no_starvation();
+    test_floor_above_height_max();
     test_disabled();
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;

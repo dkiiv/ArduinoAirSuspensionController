@@ -9,9 +9,9 @@ them over the manifold's existing BLE GATT server. Read-only: the bridge never t
 define until this lands; this Tesla branch ships `1`). With `0` the bridge role/auth, bridge-aware
 vehicle-on/in-use gating (helpers remain compiled but are not called), height-hold controller/task and
 deferred rise-on-start are disabled and legacy maintain/sensorless/compressor/RF paths are used; shared
-safety/correctness fixes in this branch (REST write-length validation, BLE advertisement refresh/truncation, profile-index
-read/save bounds, non-air-out active-profile split, Wheel goal arbitration/cancellation infrastructure)
-remain active. The DualCAN board
+safety/correctness fixes in this branch (REST write-length validation, BLE advertisement refresh/truncation, auth-reply
+secret scrubbing, profile-storage read/write mutex, profile-index read/save bounds, non-air-out active-profile split,
+Wheel goal arbitration/cancellation infrastructure) remain active. The DualCAN board
 firmware itself is always bridge firmware; build the manifold with the switch flipped for the integration.
 Height hold works **fill-only**
 without a bridge (CAUTION: never auto vent, min-ride + below-target air-up allowed); the bridge/speed
@@ -58,13 +58,14 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   client is accepted; a second bridge-role or UI client self-asserting the role without the key is
   rejected. This keeps the bridge role separate from the UI passkey (a UI client cannot become the bridge
   just by setting the role byte).
-- All binary REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`); truncated/short or zero-length
-  writes are rejected with ATT `INVALID_ATTRIBUTE_VALUE_LENGTH` instead of being zero-padded and parsed
-  as a full packet, **except** the two legacy string commands the mobile app still sends as short raw
-  writes (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, accepted at 4..103 bytes and zero-filled) so the
-  existing app keeps working. The bridge accepts only
-  exact-104-byte auth notifications while in `BB_WAIT_AUTH`, with timeouts on every GATT/auth state,
-  MTU < 107 rejected, and a 1 s write-callback watchdog that reconnects. Changing the BLE name via
+- All binary REST writes must be exactly 104 bytes (`BTOAS_PACKET_SIZE`). Zero-length writes are always
+  rejected; every other truncated/short write is rejected with ATT `INVALID_ATTRIBUTE_VALUE_LENGTH`
+  instead of being zero-padded and parsed as a full packet, **except** the two legacy string commands
+  the mobile app still sends as short raw writes (`BROADCASTNAME`, `UPDATESTATUSREQUEST`, accepted at
+  4..103 bytes and zero-filled) so the existing app keeps working. The bridge accepts only
+  exact-104-byte auth notifications while in `BB_AUTH_SENDING`/`BB_WAIT_AUTH` (a fast response may
+  arrive before the write callback), with timeouts on every GATT/auth state, MTU < 107 rejected, and a
+  1 s write-callback watchdog that reconnects. Changing the BLE name via
   `BROADCASTNAME` now rebuilds/re-applies the advertisement immediately (so the bridge's exact-name scan
   sees it without a manifold reboot).
 - The bridge matches only advertisers that carry **both** the expected manifold name (exact `ble_name=`
@@ -76,6 +77,14 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   - `getBLEConnectedClientCount()` does **not** count them (they are not phone/UI clients; the app can still
     connect normally and see the status stream).
   - Status notifications (4 Hz) are not sent to the bridge; only REST auth + CANREPORT cross the link.
+  - Characteristic reads from a bridge handle are denied (`ATT_ERROR_READ_NOT_PERMITTED`): the bridge
+    never needs to read the shared REST buffer.
+  - An already-authenticated bridge handle that re-authenticates with the UI role (`args[8] = 0`) is
+    removed from `canBridgeClients`; the bridge-connected flag and reset-on-disconnect hook are updated
+    (it becomes a normal UI client). Same-handle bridge re-auth still works and a second bridge is rejected.
+  - Auth responses are scrubbed before queueing (`args[0..3]` passkey, `args[8]` role, `args[9..12]`
+    bridge key zeroed; only the result in `args[4..7]` remains) and auth packets are not dumped to serial,
+    so the shared REST read buffer cannot echo secrets to an authed UI client.
   - On disconnect the bridge's vehicle state is dropped only when the last bridge client is gone.
 - New packet `CANREPORT = 40` (BTOasIdentifier), version 3: flags (awake, speed/gear/steering/lateral-accel
   valid, BUS0/1 alive), gear (1=P..4=D), speed 0.01 m/s, steering 0.1 deg, seq/uptime ms, lateral
@@ -86,9 +95,10 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   (1 s; bridge sends at 10 Hz), the report `seq` to keep advancing (a frozen/repeated report is stale even
   if packets still arrive), and an **end-to-end** budget: `report age + sample_age_ms ≤ 1 s`. BLE disconnect
   fires `vehicleSignalsOnBridgeDisconnect()` which drops the cached report and clears the connected flag.
-  Bridge-side, each signal is only flagged valid for 1 s after its decoded CAN frame (bus alive 1 s, awake
-  3 s); a current frame that is SNA/out-of-range/truncated invalidates that signal immediately instead of
-  leaving the previous value fresh. **Frozen/repeated or stale-source reports do not update healthy
+  Bridge-side, each signal is only flagged valid for 700 ms after its decoded CAN frame (leaving room
+  for the 100 ms report cadence inside the manifold 1 s end-to-end budget; bus alive 1 s, awake 3 s); a
+  current frame that is SNA/out-of-range/truncated/message-DLC-short invalidates that signal immediately
+  instead of leaving the previous value fresh. **Frozen/repeated or stale-source reports do not update healthy
   history or motion state** (so they cannot refresh the 60 s grace or clear the motion latch). The bridge
   flushes both RX queues after a >200 ms main-loop stall because queued classic-TWAI frames carry no
   receive timestamp (prevents expired frames from being timestamped fresh on drain).
@@ -118,9 +128,10 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   cross-connection between two identically-defaulted vehicles impossible by default; two installs copying
   the same custom values are still the operator's responsibility to make unique per vehicle.
 - **Least-privilege bridge role:** an authenticated bridge-role connection may send only `CANREPORT`
-  (and auth on the REST characteristic). All UI/actuation/config/reboot commands and direct valve
-  characteristic writes from a bridge handle are ignored. Bridge state is accepted only after exact
-  104-byte auth + matching bridge key + single bridge connection.
+  (and auth on the REST characteristic). All UI/actuation/config/reboot commands, direct valve
+  characteristic writes and characteristic reads from a bridge handle are ignored/denied. Bridge state
+  is accepted only after exact 104-byte auth + matching bridge key + single bridge connection. An
+  already-authenticated bridge handle that re-authenticates as UI loses the bridge role.
 - **Passkey:** both firmwares now default to `BLE_PASSKEY = 202778` in
   `ESP32_SHARED_LIBS/src/user_defines.h`, matching `origin/tesla`; the DualCAN default `CAN_BRIDGE_PASSKEY`
   is 202778 too. **Documented for the future upstream PR:** the upstream mobile app default is still
@@ -129,9 +140,12 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
   the bridge with `-DCAN_BRIDGE_PASSKEY=<value>`.
 - **BLE transport security (residual risk):** the manifold GATT link is not bonded/encrypted; the UI
   passkey, bridge key and CANREPORT packets cross the existing unencrypted BLE connection. A nearby
-  attacker able to observe/capture traffic could impersonate a peer or inject vehicle state. Use only in
-  a trusted RF environment until LE Secure Connections/bonded characteristics or an authenticated session
-  challenge is implemented.
+  attacker able to observe/capture traffic could impersonate a peer or inject vehicle state. Auth
+  responses no longer echo the passkey/role/bridge key, bridge handles cannot read characteristics, and
+  auth packets are not serial-dumped, so the shared REST read buffer no longer exposes secrets to an
+  authed UI client; the remaining risk is the unencrypted transport itself. Use only in a trusted RF
+  environment until LE Secure Connections/bonded characteristics or an authenticated session challenge
+  is implemented.
 - **No-ACC / BT-only builds:** `isVehicleInUse()` has NO always-true wire fallback. v2/no-ACC builds
   consider the vehicle in use only with a connected phone app or fresh bridge gear≠P/speed>0.2 (or the
   motion-unresolved latch); a fresh bridge report with `awake=0` returns false (asleep) once the motion
@@ -140,7 +154,7 @@ Lateral acceleration is derived **on the bridge**: `a_lat = v^2 * tan(steering_w
 - **CAN message integrity gap (documented, not implemented):** the Tesla `DI_speed` (CRC) and
   `SCCM_steeringAngleSensor` (checksum/counter) messages carry integrity fields that the current bridge
   decoder does **not** validate. Plausible corrupted/replayed speed or steering frames can be accepted
-  (SNA, DLC, range and signal freshness are checked). Treat CAN data as trusted-wire input for now; add
+  (SNA, message DLC, range and signal freshness are checked). Treat CAN data as trusted-wire input for now; add
   per-message CRC/counter checks before relying on it against corrupted/replayed traffic.
 
 ## Vehicle status to UI clients (`ESP32_SHARED_LIBS/src/VehicleStatus.h`)
@@ -156,7 +170,7 @@ not yet. Multi-byte values are little-endian.
 | 19 | active preset index, 0-based (0 air-out internal, 1 Low, 2 Medium, 3 High; 4 spare) |
 | 20-21 | speed, u16, 0.01 m/s |
 | 22-23 | age of the CAN data when sent, u16, ms |
-| 24 | stance: 0 none, 1 air out, 2 cheetah, 3 axle lift (reserved, always 0 for now) |
+| 24 | live stance (`stanceGet()`): 0 none, 1 air out, 2 cheetah, 3 axle lift |
 
 Without fresh bridge data, awake, gear, speed, age and the valid flags are all 0. On the controller,
 `getVehicleStatus()` returns false when the link is down or the last status packet is older than 1 s.
@@ -206,16 +220,19 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 94/94 checks (DBC parser on the real opendbc Tesla DBC + synthetic
-  non-Tesla and edge fixtures; profile loading incl. `bridge_key=`/`ble_name=`; speed/gear/steering
-  scaling; raw gear lookup with scaled DBC gear; SNA/signed SNA/implausible/truncated frames invalidate
-  immediately; steering validity/status gates; lateral acceleration formula + disabled geometry;
-  wrong-bus/unknown ID/short frame rejection; staleness, awake/bus-alive, sample age; CANREPORT v3 packet
-  round-trip incl. lateral accel; bridge auth role byte + bridge key).
-- `OASMan_ESP32/test/run_tests.sh`: 94/94 height-hold checks over 24 scenarios + 22/22 valve-response
+- `DualCAN_ESP32/test/run_tests.sh`: 102/102 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+  non-Tesla, edge and VAL_-before-SG_ fixtures; profile loading incl. `bridge_key=`/`ble_name=` and
+  `msg_dlc`; speed/gear/steering scaling; raw gear lookup with scaled DBC gear; SNA/signed
+  SNA/implausible/truncated frames invalidate immediately; frame DLC shorter than the declared message
+  DLC invalidates even when the signal bits fit; steering validity/status gates; lateral acceleration
+  formula + disabled geometry; wrong-bus/unknown ID/short frame rejection; staleness (700 ms),
+  awake/bus-alive, sample age; CANREPORT v3 packet round-trip incl. lateral accel; bridge auth role
+  byte + bridge key).
+- `OASMan_ESP32/test/run_tests.sh`: 105/105 height-hold checks over 26 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
-  bounds checks + 22/22 vehicle-status block checks; see
-  `docs/height-hold.md` and `docs/can-bridge.md`.
+  bounds checks + 22/22 vehicle-status block checks + 48/48 stance-rule checks + 25/25
+  motion-interlock checks + 55/55 web-controller compat checks; see `docs/height-hold.md` and
+  `docs/can-bridge.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~681 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):
   strict read-only, but an isolated bench bus with no other ACKing node will not deliver frames — use the

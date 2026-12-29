@@ -137,6 +137,16 @@ static inline void can_bridge_encode_auth_key(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE]
     can_bridge_put_le32(args + CAN_BRIDGE_KEY_OFFSET_IN_ARGS, bridge_key);
 }
 
+// Auth responses must not echo the request secrets: keep only the result (args[4..7]) and zero the
+// passkey (args[0..3]), role byte (args[8]) and bridge key (args[9..12]).
+static inline void can_bridge_scrub_auth_response(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE])
+{
+    uint8_t *args = pkt + 4;
+    memset(args, 0, 4);
+    args[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS] = 0;
+    memset(args + CAN_BRIDGE_KEY_OFFSET_IN_ARGS, 0, 4);
+}
+
 static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], uint32_t passkey)
 {
     can_bridge_encode_auth_key(pkt, passkey, CAN_BRIDGE_AUTH_KEY);

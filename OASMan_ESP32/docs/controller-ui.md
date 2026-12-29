@@ -144,7 +144,8 @@ version_num=test release_tag_name=build-local pio run -e manifold_v4_release
 
 Measured at this commit: controller flash 2,636,018 B (was 2,595,390 B; the +40.6 KB is mostly the
 B612 fonts), manifold build succeeds. Host tests (`OASMan_ESP32/test/run_tests.sh`,
-`Wireless_Controller/test/run_tests.sh`) all pass, including 39 new stance-rule checks.
+`Wireless_Controller/test/run_tests.sh`) all pass, including 48/48 stance-rule checks and 25/25
+motion-interlock checks.
 
 ## Not verified yet (needs the car / bench)
 

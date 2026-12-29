@@ -262,9 +262,15 @@ int main(void)
               "bridge-role detection does not hijack web auth");
 
         AuthPacket reply(202778, AUTHRESULT_SUCCESS);
+        reply.args[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS] = CAN_BRIDGE_ROLE_CAN_BRIDGE;
+        put32(reply.tx(), A(CAN_BRIDGE_KEY_OFFSET_IN_ARGS), 0x11223344u);
+        can_bridge_scrub_auth_response(reply.tx());
         uint32_t pk = 0, res = 0;
         check(web_parse_auth(reply.tx(), BTOAS_PACKET_SIZE, pk, res), "web decoder accepts Auth reply");
-        check(pk == 202778 && res == 1, "web sees result=1 (SUCCESS) at args[4..7]");
+        check(pk == 0 && res == 1, "web sees result=1 (SUCCESS) at args[4..7], passkey not echoed");
+        check(reply.args[CAN_BRIDGE_ROLE_OFFSET_IN_ARGS] == 0 &&
+                  get32(reply.tx(), A(CAN_BRIDGE_KEY_OFFSET_IN_ARGS)) == 0,
+              "auth response scrubs role byte and bridge key");
         reply.setBleAuthResult(AUTHRESULT_FAIL);
         web_parse_auth(reply.tx(), BTOAS_PACKET_SIZE, pk, res);
         check(res == 2, "web sees result=2 (FAIL) for wrong passkey");

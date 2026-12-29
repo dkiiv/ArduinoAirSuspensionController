@@ -368,6 +368,8 @@ static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool air
     // explicit preset selection updates the active profile.
     if (!airOut)
     {
+        // Publish the index before the "commanded" flag: a reader that sees commanded=true is then
+        // guaranteed to observe the new index (seq_cst stores).
         activeProfileIndex.store((uint8_t)profileIndex);
         activeProfileCommanded.store(true);
         // An explicit preset load supersedes any active stance; height hold would otherwise keep

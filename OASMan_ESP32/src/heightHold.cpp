@@ -213,7 +213,7 @@ void heightHoldLoop()
     else if (in.enabled && out.state == HH_CAUTION)
         heightHoldCancelAutoGoals(true, true); // keep protective + air-up-only (no vent) fills
     else if (!in.enabled && vehicleSignalsCanCaution())
-        heightHoldCancelAutoGoals(false);
+        heightHoldCancelAutoGoals(false, true); // keep air-up-only fills (e.g. Maintain), cancel vent-capable
 
     // Log leak/sag notes and state changes (never spam per tick).
     for (int i = 0; i < HH_CORNERS; i++)

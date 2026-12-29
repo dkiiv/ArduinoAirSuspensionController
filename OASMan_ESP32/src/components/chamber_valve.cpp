@@ -137,3 +137,7 @@ bool ChamberValve::isOpen()
 void ChamberValve::preMarkSolenoidAsGoingToOpen(Solenoid *reference) {
     checkAndAddReference(reference); // we don't care about the output here
 }
+
+void ChamberValve::releasePreMarkedReference(Solenoid *reference) {
+    checkAndRemoveReference(reference); // releases a pre-mark when the solenoid is never opened
+}

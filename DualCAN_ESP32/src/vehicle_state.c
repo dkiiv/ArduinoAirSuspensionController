@@ -4,7 +4,6 @@
 #include <string.h>
 
 #define PI_D 3.14159265358979323846
-#define SAMPLE_MAX_AGE_MS 700u // leaves 300 ms of the manifold 1000 ms freshness budget for report cadence
 
 void vehicle_state_init(vehicle_state_t *s, const car_profile_t *prof)
 {
@@ -29,6 +28,13 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
             continue;
         double v;
         uint64_t raw = 0;
+        if (dlc < d->msg_dlc)
+        {
+            // A frame shorter than the DBC message DLC is a truncated message even when the signal's
+            // own bits happen to fit; invalidate it now rather than decode a partial frame.
+            s->have[i] = false;
+            continue;
+        }
         if (!signal_decode_ex(d, data, dlc, &v, &raw))
         {
             // This frame is for the message carrying the signal, but the signal itself is SNA,
@@ -48,7 +54,7 @@ static bool fresh(const vehicle_state_t *s, int idx, uint32_t now_ms, double *v)
 {
     if (idx < 0 || idx >= CP_SIG_COUNT || !s->have[idx])
         return false;
-    if ((uint32_t)(now_ms - s->at_ms[idx]) > SAMPLE_MAX_AGE_MS)
+    if ((uint32_t)(now_ms - s->at_ms[idx]) > VS_SIGNAL_STALE_MS)
         return false;
     if (v)
         *v = s->value[idx];

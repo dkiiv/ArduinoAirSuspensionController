@@ -26,8 +26,8 @@ private:
     byte pressureGoal;
     unsigned long routineStartTime;
 
-    float pressureValue;
-    float levelValue;
+    float pressureValue = 0.0f;
+    float levelValue = 0.0f;
 
     int s_AirIn;
     int s_AirOut;

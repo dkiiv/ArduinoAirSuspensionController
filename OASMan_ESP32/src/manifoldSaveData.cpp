@@ -1,8 +1,11 @@
 #include "manifoldSaveData.h"
 #include "aiPressureUtil.h" // setupPressureSamples (the AI sample store lives there, not here)
 #include "components/profile_index.h"
+#include <mutex>
 
 SaveData _SaveData;
+// Serializes cross-task profile reads (height hold / stance / BLE) against BLE saves.
+static std::mutex s_profileMx;
 // Set by background tasks (e.g. sensorless levelling auto-disable) to ask the BLE task to
 // re-broadcast the current config values to all authed clients so their UIs stay in sync.
 bool sendConfigBT = false;
@@ -94,6 +97,7 @@ ProfileRaw readProfile(byte profileIndex)
     ProfileRaw profile{};
     if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
         return profile;
+    std::lock_guard<std::mutex> lk(s_profileMx);
     profile.profileNum = profileIndex;
     profile.pressure[WHEEL_FRONT_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_PASSENGER].get().i;
     profile.pressure[WHEEL_REAR_PASSENGER] = _SaveData.profile[profileIndex].pressure[WHEEL_REAR_PASSENGER].get().i;
@@ -106,6 +110,7 @@ void savePressuresToProfile(byte profileIndex, float _WHEEL_FRONT_PASSENGER, flo
 {
     if (!profileIndexValid(profileIndex, MAX_PROFILE_COUNT))
         return;
+    std::lock_guard<std::mutex> lk(s_profileMx);
     _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_PASSENGER].set((int)_WHEEL_FRONT_PASSENGER);
     _SaveData.profile[profileIndex].pressure[WHEEL_REAR_PASSENGER].set((int)_WHEEL_REAR_PASSENGER);
     _SaveData.profile[profileIndex].pressure[WHEEL_FRONT_DRIVER].set((int)_WHEEL_FRONT_DRIVER);

@@ -14,6 +14,7 @@ typedef struct
     const char *name;
     int8_t bus;        // 0, 1, or -1 = accept the message on either bus
     uint32_t msg_id;   // 11-bit standard CAN id
+    uint8_t msg_dlc;   // DBC message length; a frame shorter than this invalidates the signal
     uint8_t start_bit; // DBC bit position
     uint8_t bit_len;   // 1..32
     uint8_t big_endian; // 0 = Intel (@1), 1 = Motorola (@0)

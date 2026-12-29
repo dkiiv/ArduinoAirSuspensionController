@@ -14,7 +14,8 @@ float HeightHoldLogic::cornerTarget(int i) const
     if (!driving_ && twistValid_ && !ignoreTwist_)
         t += twistSign(i) * twistW_;
     float hi = heightMax_ > 0.0f ? heightMax_ : 100.0f;
-    return clampf(t, floor_[i], hi); // never target below the min-ride floor (0 when uncalibrated)
+    float lo = floor_[i] > hi ? hi : floor_[i]; // min-ride floor can exceed an uncalibrated max
+    return clampf(t, lo, hi); // never target below the min-ride floor (0 when uncalibrated)
 }
 
 void HeightHoldLogic::reset()
@@ -52,11 +53,14 @@ int HeightHoldLogic::safeMinRideGoal(const HeightHoldInputs &in, int i, float ba
 
 bool HeightHoldLogic::adjustTargetsForPresetLoad(float goals[HH_CORNERS]) const
 {
-    if (driving_ || !twistValid_)
+    if (driving_ || !twistValid_ || ignoreTwist_)
         return false;
     float hi = heightMax_ > 0.0f ? heightMax_ : 100.0f;
     for (int i = 0; i < HH_CORNERS; i++)
-        goals[i] = clampf(goals[i] + twistSign(i) * twistW_, floor_[i], hi);
+    {
+        float lo = floor_[i] > hi ? hi : floor_[i];
+        goals[i] = clampf(goals[i] + twistSign(i) * twistW_, lo, hi);
+    }
     return true;
 }
 
@@ -176,6 +180,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         // Safety floor is evaluated BEFORE activity/grace returns: a corner crossing min ride while
         // any wheel/goal is active still gets an immediate air-up-only request (the wheel preempts
         // conflicting automatic goals for a Protective fill).
+        bool minRideDone[HH_CORNERS] = {false};
         bool anyCautionFill = false;
         for (int i = 0; i < HH_CORNERS; i++)
         {
@@ -185,20 +190,20 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
                 out.onlyAirUp[i] = true;
                 out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
                 out.reason[i] = HH_REASON_MIN_RIDE;
+                minRideDone[i] = true;
                 anyCautionFill = true;
             }
         }
         if (anyCautionFill)
         {
-            lastActionAt_ = in.nowMs;
-            everAction_ = true;
             stable_ = false;
             stableSince_ = 0;
-            return;
+            // Do not return: if the min-ride fill is blocked (sensor fault, active user goal, low
+            // tank) the other below-target corners must still be able to fill air-up only.
         }
-        // Fill-only leveling: below-target corners may be aired up toward the preset (+ last accepted
-        // twist); above-target corners are never vented on untrusted speed/CAN state. Respect
-        // activity/grace/cooldown like the normal paths.
+        // Fill-only leveling: below-target corners may be aired up toward the flat preset (twist is
+        // cleared on entering CAUTION); above-target corners are never vented on untrusted speed/CAN
+        // state. Respect activity/grace/cooldown like the normal paths.
         if (in.anyActive)
             return;
         if (everActive_ && in.nowMs - lastActiveAt_ < HH_ACTIVE_GRACE_MS)
@@ -210,6 +215,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         bool any = false;
         for (int i = 0; i < HH_CORNERS; i++)
         {
+            if (minRideDone[i])
+                continue; // preserve the urgent min-ride output/reason
             const float tgt = cornerTarget(i);
             const float err = in.height[i] - tgt;
             if (err < -HH_DEADBAND_CAUTION)
@@ -228,7 +235,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             everAction_ = true;
             presetPending_ = false;
         }
-        else if (presetBypass)
+        else if (presetBypass && !anyCautionFill)
         {
             presetPending_ = false;
         }
@@ -371,8 +378,9 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         {
             // Speed is in the 0.2..0.5 m/s hysteresis band (not stopped, not driving): the stop
             // timer needs a continuous < 0.2 m/s window, so clear it instead of letting old stops add up.
-            // stopping_ stays set if we were already coming to a stop, so driving corrections remain
-            // paused until the car actually parks or accelerates past the drive threshold again.
+            // While still driving, the car is coming to a stop, so pause corrections through the band too.
+            if (driving_)
+                stopping_ = true;
             stopSince_ = 0;
         }
     }
@@ -380,6 +388,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     // ---- min-ride floor BEFORE any activity/grace returns: always urgent, raw reading, no filter or
     // cooldown, AIR UP ONLY. A corner crossing the floor while another wheel/goal is active still
     // emits a Protective request immediately.
+    bool minRideDone[HH_CORNERS] = {false};
     bool minRideWant = false;
     for (int i = 0; i < HH_CORNERS; i++)
     {
@@ -389,24 +398,20 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             out.onlyAirUp[i] = true;
             out.goal[i] = safeMinRideGoal(in, i, cornerTarget(i));
             out.reason[i] = HH_REASON_MIN_RIDE;
+            minRideDone[i] = true;
             minRideWant = true;
         }
     }
     if (minRideWant)
     {
         out.state = driving_ ? HH_DRIVING : HH_PARKED;
-        lastActionAt_ = in.nowMs;
-        everAction_ = true;
         stable_ = false;
         stableSince_ = 0;
-        if (in.anyActive)
-        {
-            lastActiveAt_ = in.nowMs;
-            everActive_ = true;
-        }
         if (needAdoptTwist_)
             adoptSince_ = in.nowMs;
-        return;
+        // Do not return: if the min-ride fill is blocked (sensor fault, active user goal, low tank)
+        // the other below-target corners must still be able to correct. Activity/grace/cooldown
+        // below are still respected, and min-ride outputs are never overwritten.
     }
 
     // Any valve or goal routine running (manual move, preset load, our previous batch): wait.
@@ -435,74 +440,56 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     if (!driving_ && needAdoptTwist_)
     {
         out.state = HH_PARKED;
-        bool belowMinRide = false;
-        for (int i = 0; i < HH_CORNERS; i++)
-            if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
-                belowMinRide = true;
-        if (belowMinRide)
+        if (minRideWant)
         {
-            // Lift any below-min-ride corner immediately (air up only), then re-adopt the twist after
-            // the fill settles. Do not lose twist adoption just because a corner was low.
-            bool any = false;
-            for (int i = 0; i < HH_CORNERS; i++)
-            {
-                if (in.minRide[i] > 0.0f && in.height[i] < in.minRide[i] - HH_MIN_RIDE_MARGIN)
-                {
-                    out.want[i] = true;
-                    out.onlyAirUp[i] = true;
-                    out.goal[i] = safeMinRideGoal(in, i, preset_[i]);
-                    out.reason[i] = HH_REASON_MIN_RIDE;
-                    any = true;
-                }
-            }
-            if (any)
-            {
-                lastActionAt_ = in.nowMs;
-                everAction_ = true;
-            }
+            // Lift any below-min-ride corner first (already emitted above), then re-adopt the twist
+            // after the fill settles. Do not lose twist adoption just because a corner was low; fall
+            // through so other below-target corners are not starved while the lift is blocked.
             needAdoptTwist_ = true;
             adoptSince_ = in.nowMs;
             stable_ = false;
             stableSince_ = 0;
+        }
+        else
+        {
+            if (in.nowMs - adoptSince_ < HH_ADOPT_SETTLE_MS)
+                return;
+            // Only adopt ground twist when the car is actually stopped (< stop speed), not while creeping
+            // in the 0.2..0.5 m/s band that is still classified as parked/hold.
+            if (in.speedMs >= HH_SPEED_STOP_MS)
+            {
+                adoptSince_ = in.nowMs;
+                return;
+            }
+            // Measure the diagonal (pure twist) height pattern vs the preset plane. Clear any previous
+            // twist first so a flat/rejected measurement cannot leave an old diagonal active.
+            twistValid_ = false;
+            twistW_ = 0.0f;
+            float e[HH_CORNERS];
+            for (int i = 0; i < HH_CORNERS; i++)
+                e[i] = in.height[i] - preset_[i];
+            const float eTw = (e[0] + e[3] - e[1] - e[2]) / 4.0f;
+            const float plane = (e[0] + e[1] + e[2] + e[3]) / 4.0f;
+            float residMax = 0.0f;
+            for (int i = 0; i < HH_CORNERS; i++)
+            {
+                const float r = fabsf(e[i] - plane - twistSign(i) * eTw);
+                if (r > residMax)
+                    residMax = r;
+            }
+            // Accept as ground twist only when the pattern is strongly diagonal once plane is removed.
+            // Stricter thresholds keep a single-corner drop (leak) or axle drop (load) correctable.
+            if (fabsf(eTw) > HH_TWIST_MIN_ABS && residMax <= HH_TWIST_RESID_MAX)
+            {
+                twistW_ = eTw;
+                twistValid_ = true;
+            }
+            needAdoptTwist_ = false;
+            stable_ = false;
+            stableSince_ = 0;
+            haveRef_ = false;
             return;
         }
-        if (in.nowMs - adoptSince_ < HH_ADOPT_SETTLE_MS)
-            return;
-        // Only adopt ground twist when the car is actually stopped (< stop speed), not while creeping
-        // in the 0.2..0.5 m/s band that is still classified as parked/hold.
-        if (in.speedMs >= HH_SPEED_STOP_MS)
-        {
-            adoptSince_ = in.nowMs;
-            return;
-        }
-        // Measure the diagonal (pure twist) height pattern vs the preset plane. Clear any previous
-        // twist first so a flat/rejected measurement cannot leave an old diagonal active.
-        twistValid_ = false;
-        twistW_ = 0.0f;
-        float e[HH_CORNERS];
-        for (int i = 0; i < HH_CORNERS; i++)
-            e[i] = in.height[i] - preset_[i];
-        const float eTw = (e[0] + e[3] - e[1] - e[2]) / 4.0f;
-        const float plane = (e[0] + e[1] + e[2] + e[3]) / 4.0f;
-        float residMax = 0.0f;
-        for (int i = 0; i < HH_CORNERS; i++)
-        {
-            const float r = fabsf(e[i] - plane - twistSign(i) * eTw);
-            if (r > residMax)
-                residMax = r;
-        }
-        // Accept as ground twist only when the pattern is strongly diagonal once plane is removed.
-        // Stricter thresholds keep a single-corner drop (leak) or axle drop (load) correctable.
-        if (fabsf(eTw) > HH_TWIST_MIN_ABS && residMax <= HH_TWIST_RESID_MAX)
-        {
-            twistW_ = eTw;
-            twistValid_ = true;
-        }
-        needAdoptTwist_ = false;
-        stable_ = false;
-        stableSince_ = 0;
-        haveRef_ = false;
-        return;
     }
 
     out.state = driving_ ? HH_DRIVING : HH_PARKED;
@@ -532,6 +519,8 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         bool any = false;
         for (int i = 0; i < HH_CORNERS; i++)
         {
+            if (minRideDone[i])
+                continue; // preserve the urgent min-ride output/reason
             if (err[i] < -db)
             {
                 out.want[i] = true;
@@ -569,9 +558,14 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     // wake with a strict pure-diagonal test); they are handled below as load (pressure up -> fill) or
     // leak/sag (pressure not rising -> note + fill).
     const float db = presetBypass ? HH_DEADBAND_PRESET : HH_DEADBAND_PARKED;
+    // While a below-min-ride lift is pending before twist adoption, do not vent high corners against
+    // the flat preset (the twist is not known yet); below-target fills are still allowed.
+    const bool twistPending = !driving_ && needAdoptTwist_;
     bool any = false;
     for (int i = 0; i < HH_CORNERS; i++)
     {
+        if (minRideDone[i])
+            continue; // preserve the urgent min-ride output/reason
         if (err[i] < -db)
         {
             bool isLeak = false, isLoad = false;
@@ -592,7 +586,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
             out.reason[i] = presetBypass ? HH_REASON_PRESET : (isLeak ? HH_REASON_LEAK : (isLoad ? HH_REASON_LOAD : HH_REASON_HOLD));
             any = true;
         }
-        else if (err[i] > db)
+        else if (err[i] > db && !twistPending)
         {
             // Height is the control variable: above target (thermal expansion, unload, anything)
             // always vent back to target. Pressure rising without a height change is ignored.
@@ -615,7 +609,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     }
 
     // ---- no action needed: re-baseline references once settled near target ----
-    bool nearTarget = true;
+    bool nearTarget = !minRideWant;
     for (int i = 0; i < HH_CORNERS; i++)
         if (fabsf(err[i]) > db)
             nearTarget = false;

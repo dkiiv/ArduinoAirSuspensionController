@@ -233,6 +233,62 @@ static void test_edge_profile(void)
     check(!(r.flags & CAN_REPORT_FLAG_STEER_VALID), "short matching frame invalidates previous steering");
 }
 
+static void test_val_before_sg_and_msg_dlc(void)
+{
+    printf("DBC VAL_ before SG_ + message DLC enforcement\n");
+    char err[192];
+    const char *wanted[1] = {"ValFirst"};
+    dbc_signal_t sig;
+    memset(&sig, 0, sizeof(sig));
+    check(dbc_lookup_signals("fixtures/valfirst/valfirst.dbc", wanted, 1, &sig, err, sizeof(err)) == 1 &&
+              sig.found,
+          "VAL_ before SG_: signal still found");
+    check(sig.val_count == 5 && sig.sna_raw == 7, "VAL_ before SG_: table applied once (no duplicates)");
+
+    car_profile_t vp;
+    check(car_profile_load(&vp, "fixtures/valfirst", err, sizeof(err)) && vp.valid && vp.gear_count == 4 &&
+              car_profile_gear(&vp, 1) == CAN_GEAR_P && car_profile_gear(&vp, 4) == CAN_GEAR_D,
+          "VAL_ before SG_: gear table derived (P/R/N/D)");
+    check(vp.valid && vp.defs[CP_SPEED].msg_dlc == 4 && vp.defs[CP_GEAR].msg_dlc == 4,
+          "msg_dlc populated from BO_ (DLC 4)");
+
+    // A frame larger than the declared message DLC is tolerated; signal bits still decode.
+    vehicle_state_t v;
+    vehicle_state_init(&v, &vp);
+    uint8_t d[8] = {0};
+    d[1] = 10; // SpeedValFirst raw 10 at bit 8 -> 10 m/s
+    vehicle_state_on_frame(&v, 0, 400, d, 8, 100);
+    can_bridge_report_t r;
+    vehicle_state_build_report(&v, 100, &r);
+    check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1000,
+          "frame DLC larger than declared message DLC accepted");
+
+    // A frame shorter than the declared message DLC invalidates the signal even if its bits fit.
+    uint8_t d2[8] = {0};
+    d2[1] = 10; // 8|8 fits in 2 bytes, but the message is declared as 4 bytes
+    vehicle_state_on_frame(&v, 0, 400, d2, 2, 200);
+    vehicle_state_build_report(&v, 200, &r);
+    check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID),
+          "frame DLC below declared message DLC invalidates speed (bits fit)");
+
+    // Required Tesla case: BO_ DLC 8, frame DLC 3, DI_vehicleSpeed 12|12 bits fit in 3 bytes.
+    if (g_tesla.valid)
+    {
+        vehicle_state_t sd;
+        vehicle_state_init(&sd, &g_tesla);
+        uint8_t dd[8];
+        frame_speed(dd, 1000);
+        vehicle_state_on_frame(&sd, 0, 0x257, dd, 8, 100);
+        vehicle_state_build_report(&sd, 100, &r);
+        check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111,
+              "Tesla baseline full-DLC speed frame valid");
+        vehicle_state_on_frame(&sd, 0, 0x257, dd, 3, 200);
+        vehicle_state_build_report(&sd, 200, &r);
+        check(!(r.flags & CAN_REPORT_FLAG_SPEED_VALID),
+              "BO_ DLC 8, frame DLC 3, DI_vehicleSpeed bits fit -> speed_valid 0");
+    }
+}
+
 static void test_signal_decode(void)
 {
     printf("signal decoding (opendbc Tesla Model 3)\n");
@@ -436,6 +492,7 @@ int main(void)
     test_profile_load();
     test_generic_profile();
     test_edge_profile();
+    test_val_before_sg_and_msg_dlc();
     if (g_tesla.valid)
     {
         test_signal_decode();

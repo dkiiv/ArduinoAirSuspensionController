@@ -237,6 +237,9 @@ void removeAuthed(hci_con_handle_t conn_id)
 // ATT read callback
 static uint16_t att_read_callback(hci_con_handle_t con_handle, uint16_t att_handle, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
 {
+    // The CAN bridge never reads characteristics: keep it from reading the shared REST buffer.
+    if (isCanBridge(con_handle))
+        return ATT_ERROR_READ_NOT_PERMITTED;
     // Characteristic values are only readable by an authenticated client: the REST buffer holds the last
     // packet (an auth request carries the passkey and the bridge key).
     if ((att_handle == status_characteristic_value_handle || att_handle == rest_characteristic_value_handle ||
@@ -337,8 +340,9 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             log_i("REST write rejected: short length %u != %u", buffer_size, (unsigned)BTOAS_PACKET_SIZE);
             return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
         }
-        if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT)
-            rxRestPacket.dump(); // 10 Hz bridge reports would flood the serial log
+        if (rxRestPacket.cmd != BTOasIdentifier::CANREPORT &&
+            rxRestPacket.cmd != BTOasIdentifier::AUTHPACKET)
+            rxRestPacket.dump(); // 10 Hz bridge reports flood the log; auth carries the passkey/key
         if (isAuthed(con_handle))
         {
             runReceivedPacket(con_handle, &rxRestPacket);
@@ -389,6 +393,16 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                         {
                             addCanBridge(con_handle);
                         }
+                        else if (isCanBridge(con_handle))
+                        {
+                            // An existing bridge handle re-authenticating with the UI role loses
+                            // bridge privileges (no longer excluded from the phone-client count).
+                            canBridgeClients.erase(con_handle);
+                            vehicleSignalsSetBridgeConnected(!canBridgeClients.empty());
+                            if (canBridgeClients.empty())
+                                vehicleSignalsOnBridgeDisconnect(millis());
+                            Serial.printf("CAN bridge role dropped on handle %i (UI re-auth)\n", con_handle);
+                        }
                     }
 #else
                     // Optional CAN-bridge feature disabled: normal upstream UI auth only.
@@ -400,6 +414,9 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 {
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                 }
+                // Do not echo the request secrets through the queued response / shared REST read
+                // buffer: keep only the auth result (args[4..7]).
+                can_bridge_scrub_auth_response(rxRestPacket.tx());
                 packetMover::sendRestPacket(ap, con_handle);
                 //  memcpy(rest_characteristic_data, ap->tx(), BTOAS_PACKET_SIZE);
                 //  att_server_notify_SAFE(con_handle, rest_characteristic_value_handle, rest_characteristic_data, BTOAS_PACKET_SIZE);

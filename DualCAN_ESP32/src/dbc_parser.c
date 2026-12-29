@@ -94,137 +94,152 @@ int dbc_lookup_signals(const char *path, const char *const *names, int n, dbc_si
     for (int i = 0; i < n; i++)
         out[i].sna_raw = SIGNAL_NO_SNA;
 
-    uint32_t cur_msg_id = 0;
-    uint8_t cur_dlc = 0;
-    bool in_msg = false;
     char line[1024];
 
-    while (fgets(line, sizeof(line), f))
+    // Two passes: pass 0 collects BO_/SG_ definitions, pass 1 rewinds and applies VAL_ tables after
+    // every wanted signal is known (a valid DBC may put VAL_ lines before the SG_ definitions).
+    for (int pass = 0; pass < 2; pass++)
     {
-        bool cut = !strchr(line, '\n') && !feof(f);
-        if (cut)
+        if (pass == 1)
         {
-            int c;
-            while ((c = fgetc(f)) != EOF && c != '\n')
-                ;
+            rewind(f);
+            clearerr(f);
         }
-        // DBC keywords start in column 0 (SG_ lines are indented)
-        if (strncmp(line, "BO_", 3) == 0 && isspace((unsigned char)line[3]))
+        uint32_t cur_msg_id = 0;
+        uint8_t cur_dlc = 0;
+        bool in_msg = false;
+        while (fgets(line, sizeof(line), f))
         {
-            unsigned id = 0, dlc = 0;
-            char mname[96] = {0};
-            if (sscanf(line, "BO_ %u %95[^:]: %u", &id, mname, &dlc) == 3)
+            bool cut = !strchr(line, '\n') && !feof(f);
+            if (cut)
             {
-                if (id > 0x7FFu || dlc > 8)
-                {
-                    in_msg = false; // extended-id or malformed message: ignore its signals
-                }
-                else
-                {
-                    cur_msg_id = id;
-                    cur_dlc = (uint8_t)dlc;
-                    in_msg = true;
-                }
+                int c;
+                while ((c = fgetc(f)) != EOF && c != '\n')
+                    ;
             }
-            else
+            if (pass == 0)
             {
-                in_msg = false;
-            }
-        }
-        else if (strncmp(line, " SG_ ", 5) == 0 || strncmp(line, "SG_ ", 4) == 0)
-        {
-            if (!in_msg)
-                continue;
-            const char *sp = strstr(line, "SG_ ");
-            char name[DBC_NAME_MAX] = {0};
-            unsigned start = 0, len = 0;
-            char order = '1', sign = '+';
-            double scale = 1, offset = 0, mn = 0, mx = 0;
-            // Reject multiplexed signals: the token after the name is m<N> or M, not ':'
-            char rest[256] = {0};
-            int got = sscanf(sp, "SG_ %63s : %u|%u@%c%c (%lf,%lf) [%lf|%lf] %255s", name, &start, &len, &order,
-                             &sign, &scale, &offset, &mn, &mx, rest);
-            if (got < 9)
-                continue;
-            if (len == 0 || len > 32 || start > 63)
-                continue;
-            const bool be = (order == '0');
-            if (!(order == '0' || order == '1') || !(sign == '-' || sign == '+'))
-                continue;
-            if (!be && start + len > (unsigned)cur_dlc * 8)
-                continue; // Intel signal does not fit in the declared DLC (linear bit range)
-            if (be)
-            {
-                // Motorola sawtooth: start is the MSB and the walk may leave the linear 64-bit bound
-                // (e.g. 55|16@0 occupies bytes 6-7). Validate that every walked bit fits the DLC.
-                unsigned bp = start;
-                bool fits = true;
-                for (unsigned i = 0; i < len; i++)
+                // DBC keywords start in column 0 (SG_ lines are indented)
+                if (strncmp(line, "BO_", 3) == 0 && isspace((unsigned char)line[3]))
                 {
-                    if (bp >= (unsigned)cur_dlc * 8)
+                    unsigned id = 0, dlc = 0;
+                    char mname[96] = {0};
+                    if (sscanf(line, "BO_ %u %95[^:]: %u", &id, mname, &dlc) == 3)
                     {
-                        fits = false;
+                        if (id > 0x7FFu || dlc > 8)
+                        {
+                            in_msg = false; // extended-id or malformed message: ignore its signals
+                        }
+                        else
+                        {
+                            cur_msg_id = id;
+                            cur_dlc = (uint8_t)dlc;
+                            in_msg = true;
+                        }
+                    }
+                    else
+                    {
+                        in_msg = false;
+                    }
+                }
+                else if (strncmp(line, " SG_ ", 5) == 0 || strncmp(line, "SG_ ", 4) == 0)
+                {
+                    if (!in_msg)
+                        continue;
+                    const char *sp = strstr(line, "SG_ ");
+                    char name[DBC_NAME_MAX] = {0};
+                    unsigned start = 0, len = 0;
+                    char order = '1', sign = '+';
+                    double scale = 1, offset = 0, mn = 0, mx = 0;
+                    // Reject multiplexed signals: the token after the name is m<N> or M, not ':'
+                    char rest[256] = {0};
+                    int got = sscanf(sp, "SG_ %63s : %u|%u@%c%c (%lf,%lf) [%lf|%lf] %255s", name, &start, &len,
+                                     &order, &sign, &scale, &offset, &mn, &mx, rest);
+                    if (got < 9)
+                        continue;
+                    if (len == 0 || len > 32 || start > 63)
+                        continue;
+                    const bool be = (order == '0');
+                    if (!(order == '0' || order == '1') || !(sign == '-' || sign == '+'))
+                        continue;
+                    if (!be && start + len > (unsigned)cur_dlc * 8)
+                        continue; // Intel signal does not fit in the declared DLC (linear bit range)
+                    if (be)
+                    {
+                        // Motorola sawtooth: start is the MSB and the walk may leave the linear 64-bit
+                        // bound (e.g. 55|16@0 occupies bytes 6-7). Validate every walked bit fits the DLC.
+                        unsigned bp = start;
+                        bool fits = true;
+                        for (unsigned i = 0; i < len; i++)
+                        {
+                            if (bp >= (unsigned)cur_dlc * 8)
+                            {
+                                fits = false;
+                                break;
+                            }
+                            if ((bp & 7u) == 0)
+                                bp += 15;
+                            else
+                                bp -= 1;
+                        }
+                        if (!fits)
+                            continue; // Motorola signal does not fit in the declared DLC
+                    }
+                    int idx = find_wanted(name, names, n);
+                    if (idx < 0)
+                        continue;
+                    dbc_signal_t *sig = &out[idx];
+                    if (sig->found)
+                        continue; // first matching definition wins
+                    sig->found = true;
+                    strncpy(sig->name, name, DBC_NAME_MAX - 1);
+                    sig->msg_id = cur_msg_id;
+                    sig->dlc = cur_dlc;
+                    sig->start_bit = (uint8_t)start;
+                    sig->bit_len = (uint8_t)len;
+                    sig->big_endian = (order == '0') ? 1 : 0;
+                    sig->is_signed = (sign == '-') ? 1 : 0;
+                    sig->scale = scale;
+                    sig->offset = offset;
+                    sig->dbc_min = mn;
+                    sig->dbc_max = mx;
+                }
+                // All other lines (VERSION, NS_, CM_, BA_, VAL_, ...) are ignored in pass 0.
+                continue;
+            }
+
+            if (strncmp(line, "VAL_ ", 5) == 0)
+            {
+                char *p = line + 5;
+                char *end = NULL;
+                unsigned long id = strtoul(p, &end, 10);
+                if (end == p)
+                    continue;
+                p = end;
+                while (*p && isspace((unsigned char)*p))
+                    p++;
+                char name[DBC_NAME_MAX] = {0};
+                size_t k = 0;
+                while (*p && !isspace((unsigned char)*p) && k + 1 < sizeof(name))
+                    name[k++] = *p++;
+                name[k] = '\0';
+                for (int i = 0; i < n; i++)
+                {
+                    if (out[i].found && out[i].msg_id == (uint32_t)id && strcmp(out[i].name, name) == 0)
+                    {
+                        if (cut)
+                        {
+                            if (err && errlen)
+                                snprintf(err, errlen, "VAL_ line too long for %s", name);
+                            fclose(f);
+                            return -1;
+                        }
+                        parse_val_pairs(p, &out[i]);
                         break;
                     }
-                    if ((bp & 7u) == 0)
-                        bp += 15;
-                    else
-                        bp -= 1;
-                }
-                if (!fits)
-                    continue; // Motorola signal does not fit in the declared DLC
-            }
-            int idx = find_wanted(name, names, n);
-            if (idx < 0)
-                continue;
-            dbc_signal_t *sig = &out[idx];
-            if (sig->found)
-                continue; // first matching definition wins
-            sig->found = true;
-            strncpy(sig->name, name, DBC_NAME_MAX - 1);
-            sig->msg_id = cur_msg_id;
-            sig->dlc = cur_dlc;
-            sig->start_bit = (uint8_t)start;
-            sig->bit_len = (uint8_t)len;
-            sig->big_endian = (order == '0') ? 1 : 0;
-            sig->is_signed = (sign == '-') ? 1 : 0;
-            sig->scale = scale;
-            sig->offset = offset;
-            sig->dbc_min = mn;
-            sig->dbc_max = mx;
-        }
-        else if (strncmp(line, "VAL_ ", 5) == 0)
-        {
-            char *p = line + 5;
-            char *end = NULL;
-            unsigned long id = strtoul(p, &end, 10);
-            if (end == p)
-                continue;
-            p = end;
-            while (*p && isspace((unsigned char)*p))
-                p++;
-            char name[DBC_NAME_MAX] = {0};
-            size_t k = 0;
-            while (*p && !isspace((unsigned char)*p) && k + 1 < sizeof(name))
-                name[k++] = *p++;
-            name[k] = '\0';
-            for (int i = 0; i < n; i++)
-            {
-                if (out[i].found && out[i].msg_id == (uint32_t)id && strcmp(out[i].name, name) == 0)
-                {
-                    if (cut)
-                    {
-                        if (err && errlen)
-                            snprintf(err, errlen, "VAL_ line too long for %s", name);
-                        fclose(f);
-                        return -1;
-                    }
-                    parse_val_pairs(p, &out[i]);
-                    break;
                 }
             }
         }
-        // All other lines (VERSION, NS_, CM_, BA_, ...) are ignored.
     }
     fclose(f);
 

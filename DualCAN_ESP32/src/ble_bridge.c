@@ -77,6 +77,15 @@ static void reset_link(void)
     s.retry_at_ms = now_ms() + 2000;
 }
 
+// Terminate the current link and immediately reset state so timeout paths don't repeat every tick.
+static void abort_link(uint8_t reason)
+{
+    const uint16_t h = s.conn_handle;
+    if (h != BLE_HS_CONN_HANDLE_NONE)
+        ble_gap_terminate(h, reason);
+    reset_link();
+}
+
 static void start_scan(void);
 static void start_connect(void);
 static void start_disc_svc(void);
@@ -147,7 +156,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                 return 0;
             }
             os_mbuf_copydata(event->notify_rx.om, 0, len, buf);
-            if (s.state != BB_WAIT_AUTH)
+            if (s.state != BB_WAIT_AUTH && s.state != BB_AUTH_SENDING)
                 return 0; // only an auth response while waiting for auth is meaningful
             const int res = can_bridge_auth_result(buf, len);
             if (res == 1)
@@ -364,8 +373,12 @@ static int auth_write_cb(uint16_t conn_handle, const struct ble_gatt_error *erro
         ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         return 0;
     }
-    s.state = BB_WAIT_AUTH;
-    s.state_since_ms = now_ms();
+    if (s.state == BB_AUTH_SENDING)
+    {
+        // A fast manifold notification may have already moved us to BB_READY before this callback.
+        s.state = BB_WAIT_AUTH;
+        s.state_since_ms = now_ms();
+    }
     return 0;
 }
 
@@ -531,7 +544,7 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         if ((uint32_t)(t_ms - s.state_since_ms) > 5000)
         {
             ESP_LOGW(TAG, "MTU exchange timeout");
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_DISC_SVC:
@@ -542,14 +555,14 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         if ((uint32_t)(t_ms - s.state_since_ms) > 5000)
         {
             ESP_LOGW(TAG, "GATT setup timeout (state %d)", (int)s.state);
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_WAIT_AUTH:
         if ((uint32_t)(t_ms - s.state_since_ms) > 4500)
         {
             ESP_LOGW(TAG, "auth response timeout");
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_READY:
@@ -557,7 +570,7 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         {
             ESP_LOGW(TAG, "CANREPORT write callback timeout -> reconnect");
             s.write_busy = false;
-            ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     default:

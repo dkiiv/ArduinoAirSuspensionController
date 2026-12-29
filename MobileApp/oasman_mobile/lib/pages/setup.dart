@@ -1255,10 +1255,10 @@ class SettingsPageState extends State<SettingsPage> {
                         _buildKeyboardInputRow(
                           'Bluetooth broadcast name',
                           broadcastController,
-                          limitChar: 10,
+                          limitChar: 8,
                           tooltipTitle: 'Bluetooth broadcast name',
                           tooltip:
-                              'Manifold BLE advertising name. Takes effect after reboot or next start. Max 10 characters.',
+                              'Manifold BLE advertising name. Takes effect immediately. Max 8 characters.',
                           saveWhenKeyboardDone: true,
                         ),
                         _buildKeyboardInputRow(

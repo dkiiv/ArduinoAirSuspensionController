@@ -27,6 +27,7 @@ Wheel::Wheel(int solenoidInPin, int solenoidOutPin, InputType *pressurePin, Inpu
     this->s_AirIn = solenoidInPin;
     this->s_AirOut = solenoidOutPin;
     this->pressureValue = 0;
+    this->levelValue = 0;
     this->pressureGoal = 0;
     this->routineStartTime = 0;
     // this->flagStartPressureGoalRoutine = false;
@@ -271,6 +272,11 @@ void Wheel::cancelAllGoals()
     this->pendingGoalValid = false;
 }
 
+// Cross-call blind open-time budget (fine phase) and sustained-latch-clear timer, per wheel.
+struct BlindBudget { float anchor, anchorPsi, last; int8_t dir; uint32_t ms; };
+static BlindBudget s_blind[4];
+static uint32_t s_clearSince[4];
+
 void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source,
                             bool twist)
 {
@@ -282,17 +288,14 @@ void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> o
     this->twistAdjusted = twist;
     this->cancelGoalRequested.store(false);
     this->heightGuardTripped = false;
+    s_blind[thisWheelNum] = BlindBudget{}; // fresh budget per goal routine (no carry across goals)
     flagStartPressureGoalRoutine[thisWheelNum] = true;
 }
-
-// Cross-call blind open-time budget (fine phase) and sustained-latch-clear timer, per wheel.
-struct BlindBudget { float anchor, anchorPsi, last; int8_t dir; uint32_t ms; };
-static BlindBudget s_blind[4];
-static uint32_t s_clearSince[4];
 
 void Wheel::setHeightSensorFault(float reading)
 {
     this->heightSensorFaultValue = reading;
+    s_clearSince[thisWheelNum] = 0; // new latch starts a fresh 2 s clear timer
     this->heightSensorFault.store(true);
 }
 
@@ -304,6 +307,7 @@ void Wheel::updateHeightSensorFault()
     {
         this->heightSensorFault.store(false);
         this->heightSensorFaultValue = 0.0f;
+        s_clearSince[thisWheelNum] = 0;
         return;
     }
     // Clear only when the sensor reading itself has changed plausibly (>= clear delta) while no
@@ -603,11 +607,25 @@ void Wheel::undoVentWithAirUp(uint32_t openMs)
     if (!canUndo)
         return;
     this->readInputs();
-    if (getCompressor()->readTankPressureNow() <= this->pressureValue)
-        return; // opening the inlet would drain the bag further
+    if (this->cancelGoalRequested.load() || !isVehicleInUse() ||
+        getCompressor()->readTankPressureNow() <= this->pressureValue)
+    {
+#if SIX_VALVE_MANIFOLD == true
+        undo->releaseChamberPreMark(); // pre-marked above but never opened
+#endif
+        return; // opening the inlet would drain the bag further / OFF / cancelled
+    }
     uint32_t undoMs = openMs > 1000u ? 1000u : openMs;
     undo->open();
-    delay(undoMs);
+    uint32_t remaining = undoMs;
+    while (remaining > 0)
+    {
+        if (this->cancelGoalRequested.load() || !isVehicleInUse())
+            break; // OFF/cancel: close the valve promptly instead of finishing the pulse
+        uint32_t step = remaining > 10u ? 10u : remaining;
+        delay(step);
+        remaining -= step;
+    }
     undo->close();
     this->waitForStableReading(SETTLE_STABLE_BAND_LEVEL);
     this->readInputs();
@@ -631,6 +649,7 @@ bool Wheel::achieveFineGoal()
     HeightValveGuard guard;
     int8_t guardDir = FLOW_NONE;
     float guardStartPressure = 0.0f;
+    const float floorPct = fmaxf((float)getheightCalMinRide(thisWheelNum), 10.0f);
 #endif
 
     for (;;)
@@ -653,11 +672,19 @@ bool Wheel::achieveFineGoal()
         // Height-mode response guard across accumulated fine bursts in the same direction: if the
         // sensor has not moved in the commanded direction after >= guard window of actual valve-open
         // time, stop (same sensor-fault vs no-flow distinction and vent-undo rules as the coarse loop).
-        if (getheightSensorMode() && guard.armed && guard.checkOpenTime((float)trueVal))
+        // Same lift-off grace / bump-stop / low-tank exemptions as the coarse loop.
+        const bool liftingOffFine = guard.armed && guard.direction > 0 && guard.startValue <= floorPct &&
+                                    guard.elapsedMs((uint32_t)millis()) < HEIGHT_VALVE_GUARD_LIFT_MS &&
+                                    guard.progress((float)trueVal) > -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+        if (getheightSensorMode() && guard.armed && guard.checkOpenTime((float)trueVal) && !liftingOffFine)
         {
-            const HeightGuardVerdict verdict = classifyHeightGuard(
+            HeightGuardVerdict verdict = classifyHeightGuard(
                 guard.progress((float)trueVal),
                 (this->pressureValue - guardStartPressure) * (float)guard.direction);
+            if (guard.direction < 0 && !verdict.wrongDirection && guard.startValue <= floorPct)
+                verdict.sensorFault = false; // already on the bump stops
+            if (guard.direction > 0 && getCompressor()->readTankPressureNow() <= guardStartPressure)
+                verdict.sensorFault = false; // tank cannot fill this bag
             const bool sensorFault = verdict.sensorFault;
             Serial.printf("Wheel %u: height sensor no/wrong response to fine %s after %lu open ms "
                           "(h %.1f -> %.1f, p %.1f -> %.1f) -> stop%s\n",
@@ -689,7 +716,15 @@ bool Wheel::achieveFineGoal()
 
         // Stuck detector: the true reading isn't moving between bursts (tank/bag exhausted) -> give up rather
         // than pulse to the routine timeout. Reset whenever it does move (normal convergence / crossings).
-        if (sized && err == lastErr)
+#if ENABLE_CAN_BRIDGE
+        const bool liftGrace = getheightSensorMode() && guard.armed && guard.direction > 0 &&
+                               guard.startValue <= floorPct &&
+                               guard.elapsedMs((uint32_t)millis()) < HEIGHT_VALVE_GUARD_LIFT_MS &&
+                               guard.progress((float)trueVal) >= -(float)HEIGHT_VALVE_GUARD_MIN_DELTA;
+#else
+        const bool liftGrace = false;
+#endif
+        if (sized && err == lastErr && !liftGrace)
         {
             if (++stallCount >= FINE_PULSE_MAX_TRIES)
             {
@@ -750,6 +785,10 @@ bool Wheel::achieveFineGoal()
 #endif
         if (this->cancelGoalRequested.load())
         {
+#if SIX_VALVE_MANIFOLD == true
+            if (canOpen)
+                valve->releaseChamberPreMark();
+#endif
             return false;
         }
 #if ENABLE_CAN_BRIDGE
@@ -757,17 +796,22 @@ bool Wheel::achieveFineGoal()
         {
             // Per-wheel budget kept across calls: short fine bursts never reach the guard window on their own.
             BlindBudget &b = s_blind[thisWheelNum];
+            const float prog = ((float)trueVal - b.anchor) * dir;
             if (b.dir != dir || fabsf((float)trueVal - b.last) >= 2.0f ||
-                ((float)trueVal - b.anchor) * dir >= (float)HEIGHT_SENSOR_FAULT_CLEAR_DELTA)
+                prog >= (float)HEIGHT_VALVE_GUARD_MIN_DELTA)
                 b = {(float)trueVal, this->pressureValue, (float)trueVal, dir, 0};
             b.last = (float)trueVal;
-            if (b.ms >= (uint32_t)HEIGHT_VALVE_GUARD_MS)
+            const bool blindLiftingOff = dir == FLOW_UP && b.anchor <= floorPct &&
+                                         b.ms < HEIGHT_VALVE_GUARD_LIFT_MS;
+            if (b.ms >= (uint32_t)HEIGHT_VALVE_GUARD_MS && !blindLiftingOff)
             {
                 const uint32_t ms = b.ms;
                 HeightGuardVerdict vd = classifyHeightGuard(((float)trueVal - b.anchor) * dir,
                                                             (this->pressureValue - b.anchorPsi) * dir);
                 if (dir == FLOW_UP && getCompressor()->readTankPressureNow() <= b.anchorPsi)
                     vd.sensorFault = false; // tank cannot fill this bag
+                if (dir == FLOW_DOWN && !vd.wrongDirection && b.anchor <= floorPct)
+                    vd.sensorFault = false; // already on the bump stops
                 b.dir = FLOW_NONE;
                 Serial.printf("Wheel %u: blind fine budget used -> stop%s\n", (unsigned)thisWheelNum,
                               vd.sensorFault ? " (sensor fault latched)" : " (no flow)");
@@ -778,6 +822,9 @@ bool Wheel::achieveFineGoal()
                         this->undoVentWithAirUp(ms);
                 }
                 this->heightGuardTripped = true;
+#if SIX_VALVE_MANIFOLD == true
+                valve->releaseChamberPreMark(); // pre-marked by canOpen, never opened
+#endif
                 return false;
             }
             b.ms += (uint32_t)burstMs;
