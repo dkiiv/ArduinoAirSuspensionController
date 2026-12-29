@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>OASMan controller — live Web Bluetooth</title>
 <style>
   :root { --bg:#0b0c0e; --panel:#14161a; --line:#22262b; --text:#e8eaed; --dim:#9aa1a8; --accent:#4c8dff; --red:#c62828; --green:#2e7d32; --amber:#f5c400; }
@@ -21,15 +22,16 @@
   .pass { display:flex; align-items:center; gap:7px; color:var(--dim); font-size:12px; }
   .pass input { width:84px; background:#0f1114; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 8px; font:13px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.05em; }
   .statusline { color:var(--dim); font-size:12px; margin-top:10px; min-height:18px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .dot { width:8px; height:8px; border-radius:50%; background:#555; display:inline-block; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#555; display:inline-block; flex:none; }
   .dot.on { background:#35c759; }
   .dot.warn { background:var(--amber); }
   .dot.err { background:#ff5a4f; }
   .notice { display:none; margin-top:12px; background:#1c1408; border:1px solid #5a4310; color:#f2d18b; border-radius:10px; padding:11px 13px; font-size:13px; line-height:1.5; }
+  .notice.err { background:#1e0d0d; border-color:#5a1a1a; color:#ffb3ad; }
   .notice a { color:#ffd166; }
   .notice.show { display:block; }
   .stage { position:relative; margin:14px auto 0; max-width:960px; }
-  canvas { display:block; width:100%; height:auto; aspect-ratio:3/2; background:#000; border:1px solid var(--line); border-radius:12px; image-rendering:pixelated; touch-action:none; cursor:pointer; }
+  canvas { display:block; margin:0 auto; width:480px; height:320px; max-width:100%; background:#000; border:1px solid var(--line); border-radius:12px; image-rendering:pixelated; touch-action:none; cursor:pointer; }
   .toast { position:absolute; left:50%; top:18px; transform:translateX(-50%) translateY(-8px); background:#1c2430; color:#fff; border:1px solid var(--accent); border-radius:999px; padding:8px 18px; font-weight:600; opacity:0; transition:opacity .15s, transform .15s; pointer-events:none; white-space:nowrap; }
   .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   .foot { margin-top:12px; color:#6b7178; font-size:11px; text-align:center; }
@@ -45,7 +47,7 @@
   <div class="bar">
     <button id="connect" class="primary" type="button">Connect</button>
     <label class="pass" for="passkey">Passkey
-      <input id="passkey" type="text" inputmode="numeric" autocomplete="off" maxlength="6" value="202778">
+      <input id="passkey" type="text" inputmode="numeric" autocomplete="off" maxlength="8" pattern="\d{4,8}" value="202778">
     </label>
     <button id="disconnect" type="button" disabled>Disconnect</button>
   </div>
@@ -67,6 +69,8 @@
   var REST_CHAR = 'f573f13f-b38e-415e-b8f0-59a6a19a4e02';
   var VALVE_CHAR = 'e225a15a-e816-4e9d-99b7-c384f91f273b';
   var PASSKEY_STORE = 'oasman_passkey';
+  var WRITE_TIMEOUT_MS = 3000;
+  var AUTH_TIMEOUT_MS = 6000;
 
   var canvas = document.getElementById('lcd');
   var ctx = canvas.getContext('2d');
@@ -78,6 +82,7 @@
   var dotEl = document.getElementById('dot');
   var toastEl = document.getElementById('toast');
   var noticeEl = document.getElementById('notice');
+  var stageEl = document.querySelector('.stage');
 
   var mod = null, lastGen = -1, lastT = 0;
   var touchDown = false, releaseAt = 0, lastX = 0, lastY = 0;
@@ -87,32 +92,86 @@
     device: null, server: null, service: null,
     restChar: null, statusChar: null, valveChar: null,
     connected: false, authed: false,
-    lastStatusAt: 0, writeQueue: Promise.resolve(), connectInfo: ''
+    lastStatusAt: 0, connectInfo: '',
+    error: '', busyText: '', authPending: false, authTimer: 0, authSeq: 0,
+    restChain: Promise.resolve(), valveChain: Promise.resolve(),
+    restGen: 0, valveGen: 0, writeFailures: 0,
+    errorKind: '', manualDisconnect: false, expectDisconnect: false
   };
 
-  try {
-    var saved = localStorage.getItem(PASSKEY_STORE);
-    if (saved && /^\d{1,6}$/.test(saved)) passInput.value = saved;
-  } catch (_) {}
-  passInput.addEventListener('change', function () {
-    var v = passInput.value.trim();
-    if (/^\d{1,6}$/.test(v)) {
-      try { localStorage.setItem(PASSKEY_STORE, v); } catch (_) {}
-    }
-  });
-
-  var hasWebBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
-  if (!hasWebBluetooth) {
+  function showUnsupportedNotice() {
     noticeEl.innerHTML = '<b>Web Bluetooth is not available in this browser.</b> The controller UI below still renders, but it cannot connect here. ' +
       'Use Chrome or Edge on Android/desktop, or <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a> / ' +
       '<a href="https://apps.apple.com/app/webble/id1483007012" target="_blank" rel="noopener">WebBLE</a> on iPhone/iPad, or ' +
       '<a href="https://play.google.com/store/apps/details?id=com.lemurbrowser.exts" target="_blank" rel="noopener">Lemur</a> on Android. ' +
       'On desktop Chrome, enable <code>chrome://flags/#enable-experimental-web-platform-features</code> if needed.';
-    noticeEl.classList.add('show');
+    noticeEl.className = 'notice show';
+  }
+  function setError(msg, kind) {
+    st.error = msg;
+    st.errorKind = kind || '';
+    noticeEl.textContent = msg;
+    noticeEl.className = 'notice show err';
+    setStatus(msg, 'err');
+  }
+  function clearError() {
+    if (!st.error) return;
+    st.error = '';
+    st.errorKind = '';
+    if (!hasWebBluetooth) { showUnsupportedNotice(); return; }
+    noticeEl.textContent = '';
+    noticeEl.className = 'notice';
+  }
+
+  var hasWebBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+  if (!hasWebBluetooth) {
+    showUnsupportedNotice();
     connectBtn.disabled = true;
   }
 
+  function passkeyProblem() {
+    var raw = passInput.value.trim();
+    if (!raw) return 'Passkey is required — enter the manifold passkey (4-8 digits).';
+    if (!/^\d+$/.test(raw)) return 'Passkey must contain digits only (4-8 digits).';
+    if (!/^\d{4,8}$/.test(raw)) return 'Passkey must be 4-8 digits.';
+    return '';
+  }
+  function savePasskey(raw) {
+    try { localStorage.setItem(PASSKEY_STORE, raw); } catch (_) {}
+  }
+  try {
+    var saved = localStorage.getItem(PASSKEY_STORE);
+    if (saved && /^\d{4,8}$/.test(saved)) passInput.value = saved;
+  } catch (_) {}
+  passInput.addEventListener('input', function () {
+    var cleaned = passInput.value.replace(/\D/g, '').slice(0, 8);
+    if (cleaned !== passInput.value) passInput.value = cleaned;
+  });
+  passInput.addEventListener('change', function () {
+    var v = passInput.value.trim();
+    if (/^\d{4,8}$/.test(v)) savePasskey(v);
+  });
+
+  // Keep the page passkey field + localStorage in sync when the LVGL Settings screen
+  // edits "Bluetooth Passkey" (harness.cpp calls window.OAS_BLE_PASSKEY_CHANGED).
+  window.OAS_BLE_PASSKEY_CHANGED = function (value) {
+    var s = String(value);
+    if (!/^\d{4,8}$/.test(s)) return;
+    passInput.value = s;
+    savePasskey(s);
+  };
+
   // ── LVGL canvas loop (same as the test emulator) ──────────────────────────
+  function fitCanvas() {
+    var maxW = Math.min(960, Math.max(160, window.innerWidth - (window.innerWidth <= 640 ? 20 : 32)));
+    var top = stageEl ? stageEl.getBoundingClientRect().top + window.scrollY : 150;
+    var maxH = Math.max(120, window.innerHeight - top - 56);
+    var sc = Math.min(maxW / W, maxH / H);
+    canvas.style.width = Math.max(1, Math.floor(W * sc)) + 'px';
+    canvas.style.height = Math.max(1, Math.floor(H * sc)) + 'px';
+  }
+  window.addEventListener('resize', fitCanvas);
+
   function paint() {
     var ptr = mod._sim_fb_ptr();
     var u8 = mod.HEAPU8;
@@ -192,19 +251,45 @@
   canvas.addEventListener('pointercancel', endTouch);
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
+  // Safety: a missed pointerup/cancel (tab hidden, blur, screen off) must not leave a
+  // manual valve held. Send touch-up to LVGL, close all valves (0 bitset write) and,
+  // on pagehide, best-effort disconnect.
+  function cancelActiveTouchAndValves() {
+    if (touchDown) {
+      var x = lastX, y = lastY;
+      touchDown = false; releaseAt = 0;
+      if (mod) mod._sim_touch(0, x, y);
+    }
+    if (mod && typeof mod._sim_release_valves === 'function') {
+      mod._sim_release_valves(); // harness closeValves(): emits a 0-bitset valve write in live mode
+    } else if (st.connected) {
+      queueWrite(1, new Uint8Array(4));
+    }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) cancelActiveTouchAndValves();
+  });
+  window.addEventListener('blur', cancelActiveTouchAndValves);
+  window.addEventListener('pagehide', function () {
+    cancelActiveTouchAndValves();
+    try { disconnect(); } catch (_) {}
+  });
+
   // ── status line ───────────────────────────────────────────────────────────
   function setStatus(text, cls) {
     statusEl.textContent = text;
     dotEl.className = 'dot' + (cls ? ' ' + cls : '');
   }
   function refreshStatus() {
+    if (st.error) { setStatus(st.error, 'err'); return; }
+    if (st.busyText) { setStatus(st.busyText, 'warn'); return; }
     if (!st.connected) {
       setStatus(hasWebBluetooth ? 'Not connected — UI offline' : 'Web Bluetooth unavailable — UI offline', '');
       return;
     }
     var name = (st.device && st.device.name) || 'OASMan';
     if (!st.authed) {
-      setStatus(name + ' · connected · waiting for authentication', 'warn');
+      setStatus(name + ' · connected · ' + (st.authPending ? 'authenticating…' : 'waiting for authentication'), 'warn');
       return;
     }
     var age = st.lastStatusAt ? (Date.now() - st.lastStatusAt) : 1e9;
@@ -220,6 +305,11 @@
   function bytesFromView(v) {
     var u8 = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
     return new Uint8Array(u8);
+  }
+  function describeErr(e) {
+    if (!e) return 'unknown error';
+    if (e.name && e.message) return e.name + ': ' + e.message;
+    return e.message || e.name || String(e);
   }
   function feedWasm(kind, u8) {
     if (!mod) return;
@@ -245,21 +335,101 @@
     p[8] = result & 0xff;
     return p;
   }
-  function queueWrite(kind, data) {
-    if (!st.connected || !st.restChar || !st.valveChar) return;
-    var bytes = new Uint8Array(data);
-    st.writeQueue = st.writeQueue.then(function () {
-      if (!st.connected) return;
-      var ch = kind === 0 ? st.restChar : st.valveChar;
-      if (!ch) return;
-      try {
-        if (typeof ch.writeValueWithResponse === 'function')
-          return ch.writeValueWithResponse(bytes).catch(function () { return ch.writeValue(bytes); });
-        return ch.writeValue(bytes);
-      } catch (e) {
-        return ch.writeValue(bytes);
+
+  function writeWithTimeout(ch, bytes) {
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return; settled = true;
+        var err = new Error('write timed out after ' + WRITE_TIMEOUT_MS + ' ms');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, WRITE_TIMEOUT_MS);
+      function finish(ok, arg) {
+        if (settled) return; settled = true; clearTimeout(timer);
+        if (ok) resolve(arg); else reject(arg);
       }
-    }).catch(function (e) { console.warn('BLE write failed', e); });
+      function writePlain() {
+        try { return Promise.resolve(ch.writeValue(bytes)); } catch (e) { return Promise.reject(e); }
+      }
+      function attempt() {
+        if (typeof ch.writeValueWithResponse === 'function') {
+          var p;
+          try { p = Promise.resolve(ch.writeValueWithResponse(bytes)); } catch (e) { p = Promise.reject(e); }
+          // Only fall back when the characteristic/stack does not support write-with-response.
+          return p.catch(function (e) {
+            if (e && e.name === 'NotSupportedError' && typeof ch.writeValue === 'function') return writePlain();
+            throw e;
+          });
+        }
+        return writePlain();
+      }
+      attempt().then(function () { finish(true); }, function (e) { finish(false, e); });
+    });
+  }
+
+  function clearAuthTimer() {
+    if (st.authTimer) { clearTimeout(st.authTimer); st.authTimer = 0; }
+  }
+  function resubscribe() {
+    if (!st.connected) return;
+    [st.statusChar, st.restChar].forEach(function (ch) {
+      if (ch && typeof ch.startNotifications === 'function') {
+        try { Promise.resolve(ch.startNotifications()).catch(function () {}); } catch (_) {}
+      }
+    });
+  }
+  function handleWriteFailure(kind, e) {
+    if (!st.connected) return;
+    st.writeFailures++;
+    var label = kind === 1 ? 'Valve write' : 'REST write';
+    var reason = describeErr(e);
+    if (st.writeFailures >= 2) {
+      var msg = label + ' failed twice (' + reason + ') — disconnected from manifold. Press Connect to retry.';
+      st.expectDisconnect = true;
+      var d = st.device;
+      if (d && d.gatt && d.gatt.connected) { try { d.gatt.disconnect(); } catch (_) {} }
+      resetConnection();
+      setError(msg, 'write');
+      return;
+    }
+    setError('Bluetooth ' + label.toLowerCase() + ' failed: ' + reason + ' — recovering (retrying/subscribing)', 'write');
+    resubscribe();
+  }
+
+  // One GATT queue per characteristic: REST packets serialise behind each other with a
+  // timeout, while valve bitsets use their own queue so releases are never stuck behind a
+  // hung 104-byte REST write.
+  function queueWrite(kind, data) {
+    if (!st.connected) return;
+    var ch = kind === 0 ? st.restChar : st.valveChar;
+    if (!ch) return;
+    var bytes = new Uint8Array(data);
+    var gen = kind === 0 ? st.restGen : st.valveGen;
+    function currentGen() { return kind === 0 ? st.restGen : st.valveGen; }
+    function run() {
+      if (!st.connected || gen !== currentGen()) return Promise.resolve();
+      var c = kind === 0 ? st.restChar : st.valveChar;
+      if (!c) return Promise.resolve();
+      return writeWithTimeout(c, bytes).then(function () {
+        if (gen === currentGen()) {
+          st.writeFailures = 0;
+          if (st.errorKind === 'write') clearError();
+        }
+      }, function (e) {
+        if (e && e.name === 'TimeoutError') {
+          if (kind === 0) { st.restGen++; st.restChain = Promise.resolve(); }
+          else { st.valveGen++; st.valveChain = Promise.resolve(); }
+        }
+        throw e;
+      });
+    }
+    var fail = function (e) { handleWriteFailure(kind, e); };
+    if (kind === 1) {
+      st.valveChain = st.valveChain.then(run, run).then(function () {}, fail);
+    } else {
+      st.restChain = st.restChain.then(run, run).then(function () {}, fail);
+    }
   }
   // The WASM harness forwards every REST packet / valve bitset here.
   window.OAS_BLE_SEND = function (kind, bytes) {
@@ -280,33 +450,54 @@
   }
 
   function sendAuth() {
-    var pk = parseInt(passInput.value.trim() || '202778', 10);
-    if (isNaN(pk)) pk = 202778;
-    try { localStorage.setItem(PASSKEY_STORE, String(pk)); } catch (_) {}
+    var problem = passkeyProblem();
+    if (problem) { setError(problem); passInput.focus(); return; }
+    var pk = parseInt(passInput.value.trim(), 10);
+    savePasskey(String(pk));
     st.authed = false;
+    st.authPending = true;
+    st.error = '';
+    if (hasWebBluetooth) { noticeEl.textContent = ''; noticeEl.className = 'notice'; }
+    var seq = ++st.authSeq;
+    clearAuthTimer();
+    st.authTimer = setTimeout(function () {
+      if (seq !== st.authSeq || st.authed || !st.connected) return;
+      st.authPending = false;
+      connectBtn.disabled = false;
+      connectBtn.textContent = 'Authenticate';
+      setError('Authentication timed out after 6 s — no reply from the manifold. Check it is awake and the passkey is correct, then press Authenticate to retry or Disconnect.');
+    }, AUTH_TIMEOUT_MS);
     setStatus('Authenticating…', 'warn');
     queueWrite(0, buildAuthPacket(pk, 0));
   }
 
   function onRestNotify(v) {
     var u8 = bytesFromView(v);
-    feedWasm(0, u8);
     if (u8.length < 4) return;
     var cmd = parseU16(u8, 0);
+    // Fixed-size REST packets are 104 bytes. Ignore short/split notifications rather than
+    // zero-padding and acting on partial data.
+    if ((cmd === 18 || cmd === 21 || cmd === 22) && u8.length < 104) return;
+    feedWasm(0, u8);
     if (cmd === 22) {
       var result = parseU32(u8, 8);
       if (result === 1) {
+        clearAuthTimer();
+        st.authPending = false;
         st.authed = true;
+        clearError();
         connectBtn.textContent = 'Connect';
         connectBtn.disabled = true;
         setStatus('Authenticated — requesting config and presets…', 'on');
         requestAllState();
       } else if (result === 2) {
+        clearAuthTimer();
+        st.authPending = false;
         st.authed = false;
-        st.connectInfo = 'Incorrect passkey for this manifold. Check its Settings → Bluetooth Passkey (this branch default 202778), edit the passkey, then press Connect again.';
-        setStatus('Incorrect passkey — edit the passkey and retry', 'err');
+        st.connectInfo = 'Incorrect passkey for this manifold. Check its Settings → Bluetooth Passkey (this branch default 202778), edit the passkey, then press Authenticate again.';
         connectBtn.textContent = 'Authenticate';
         connectBtn.disabled = false;
+        setError(st.connectInfo);
         refreshStatus();
       }
     }
@@ -318,10 +509,18 @@
   }
 
   function resetConnection() {
+    clearAuthTimer();
+    st.authSeq++;
+    st.authPending = false;
     st.connected = false;
     st.authed = false;
     st.restChar = null; st.statusChar = null; st.valveChar = null;
     st.server = null; st.service = null; st.lastStatusAt = 0;
+    st.device = null;
+    st.restGen++; st.valveGen++;
+    st.restChain = Promise.resolve(); st.valveChain = Promise.resolve();
+    st.writeFailures = 0;
+    st.busyText = '';
     if (mod) mod._sim_set_ble_connected(0);
     disconnectBtn.disabled = true;
     connectBtn.disabled = !hasWebBluetooth;
@@ -331,24 +530,35 @@
 
   async function connect() {
     if (!hasWebBluetooth) return;
+    var problem = passkeyProblem();
+    if (problem) { setError(problem); passInput.focus(); return; }
     if (st.connected) {
-      // Already connected (e.g. retrying a failed passkey): just re-send auth.
+      // Already connected (e.g. retrying a failed/timed-out passkey): just re-send auth.
       sendAuth();
       return;
     }
+    clearError();
+    st.manualDisconnect = false;
+    st.expectDisconnect = false;
     connectBtn.disabled = true;
-    setStatus('Select your OASMan manifold…', 'warn');
+    st.busyText = 'Select your OASMan manifold…';
+    setStatus(st.busyText, 'warn');
     try {
       var device = await navigator.bluetooth.requestDevice({
         filters: [{ services: [SERVICE] }],
         optionalServices: [SERVICE]
       });
       st.device = device;
+      var devName = device.name || 'manifold';
       device.addEventListener('gattserverdisconnected', function () {
-        st.device = null;
+        var manual = st.manualDisconnect || st.expectDisconnect;
+        st.manualDisconnect = false;
+        st.expectDisconnect = false;
         resetConnection();
+        if (!manual) setError('Disconnected from ' + devName + ' — press Connect to reconnect.');
       });
-      setStatus('Connecting to ' + (device.name || 'manifold') + '…', 'warn');
+      st.busyText = 'Connecting to ' + devName + '…';
+      setStatus(st.busyText, 'warn');
       var server = await device.gatt.connect();
       st.server = server;
       var service = await server.getPrimaryService(SERVICE);
@@ -356,12 +566,18 @@
       st.statusChar = await service.getCharacteristic(STATUS_CHAR);
       st.restChar = await service.getCharacteristic(REST_CHAR);
       st.valveChar = await service.getCharacteristic(VALVE_CHAR);
+      // Register listeners BEFORE startNotifications so an early notification is not dropped.
+      st._onStatus = function (e) { onStatusNotify(e.target.value); };
+      st._onRest = function (e) { onRestNotify(e.target.value); };
+      st.statusChar.addEventListener('characteristicvaluechanged', st._onStatus);
+      st.restChar.addEventListener('characteristicvaluechanged', st._onRest);
+      st.connected = true;
+      st.busyText = '';
+      st.restGen++; st.valveGen++;
+      st.restChain = Promise.resolve(); st.valveChain = Promise.resolve();
+      st.writeFailures = 0;
       await st.statusChar.startNotifications();
       await st.restChar.startNotifications();
-      st.statusChar.addEventListener('characteristicvaluechanged', function (e) { onStatusNotify(e.target.value); });
-      st.restChar.addEventListener('characteristicvaluechanged', function (e) { onRestNotify(e.target.value); });
-      st.connected = true;
-      st.writeQueue = Promise.resolve();
       if (mod) mod._sim_set_ble_connected(1);
       disconnectBtn.disabled = false;
       connectBtn.disabled = false;
@@ -369,20 +585,27 @@
       sendAuth();
     } catch (e) {
       console.warn('connect failed', e);
-      st.connectInfo = (e && e.message) ? e.message : String(e);
-      if (st.device && st.device.gatt && st.device.gatt.connected) {
-        try { st.device.gatt.disconnect(); } catch (_) {}
+      st.connectInfo = describeErr(e);
+      st.busyText = '';
+      st.expectDisconnect = true;
+      var d = st.device;
+      if (d && d.gatt && d.gatt.connected) {
+        try { d.gatt.disconnect(); } catch (_) {}
       }
       resetConnection();
-      setStatus('Connect failed: ' + st.connectInfo, 'err');
+      setError('Connect failed: ' + st.connectInfo);
     }
   }
 
   function disconnect() {
-    if (st.device && st.device.gatt && st.device.gatt.connected) {
-      try { st.device.gatt.disconnect(); } catch (_) {}
+    st.manualDisconnect = true;
+    var d = st.device;
+    if (d && d.gatt && d.gatt.connected) {
+      try { d.gatt.disconnect(); } catch (_) {}
     }
     resetConnection();
+    clearError();
+    refreshStatus();
   }
 
   connectBtn.addEventListener('click', connect);
@@ -397,6 +620,7 @@
     setPasskey: function (v) { passInput.value = String(v); },
     isConnected: function () { return st.connected; },
     isAuthed: function () { return st.authed; },
+    error: function () { return st.error; },
     advance: function (ms) {
       if (!mod) return;
       var n = Math.max(1, Math.round(ms / 16)), dt = Math.round(ms / n);
@@ -422,14 +646,16 @@
 
   requestAnimationFrame(frame);
   setInterval(fallbackTick, 33);
+  fitCanvas();
   createSim({}).then(function (m) {
     mod = m;
     mod._sim_init();
     mod._sim_set_mode(1);       // live transport: no fake car state
     mod._sim_set_ble_connected(0);
+    fitCanvas();
     refreshStatus();
   }).catch(function (err) {
-    setStatus('Failed to start: ' + err, 'err');
+    setError('Failed to start: ' + err);
     console.error(err);
   });
 })();

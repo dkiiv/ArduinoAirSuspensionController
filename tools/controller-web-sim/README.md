@@ -34,9 +34,16 @@ The manifests are not modified by this tool.
   - `f573f13f-b38e-415e-b8f0-59a6a19a4e02` — REST (auth/config/preset/status text, 104 bytes)
   - `e225a15a-e816-4e9d-99b7-c384f91f273b` — valve write (4-byte LE bitset)
 - Writes the passkey auth packet (cmd 22, `args[0..3]` = passkey LE, `args[4..7]` = WAITING) using
-  the input pre-filled `202778` (this branch's `BLE_PASSKEY`; editable, remembered in
-  `localStorage` as `oasman_passkey`). A failure shows an "Incorrect passkey" prompt; edit and
-  press Connect/Authenticate again.
+  the input pre-filled `202778` (this branch's `BLE_PASSKEY`; editable, 4-8 digits validated,
+  remembered in `localStorage` as `oasman_passkey`). Changing "Bluetooth Passkey" in the LVGL
+  Settings screen updates the page input + localStorage via `OAS_BLE_PASSKEY_CHANGED`. A failure
+  shows a persistent "Incorrect passkey" notice; edit and press Authenticate again. Auth waits
+  at most 6 s (same as the upstream firmware) before showing a timeout with retry/disconnect.
+- Writes have a 3 s timeout; REST writes (104 bytes) use one serialised queue and valve bitsets
+  use a separate immediate queue so a release is never stuck behind a hung REST write. Short
+  REST notifications (<104 bytes for cmd 18/21/22) are ignored, not zero-padded. Tab hide /
+  window blur / pagehide cancel the touch and close valves (`sim_release_valves()`); pagehide
+  also best-effort disconnects.
 - On auth success (cmd 22 reply args[4..7]=1) it requests config (cmd 21, `setValues=0`), preset
   reports 0..4 (cmd 18) and status text (cmd 36).
 - Incoming notifications are decoded in the WASM (`sim_ble_rx`) exactly like the firmware's
@@ -81,7 +88,10 @@ bag stretch, crank offset, RF buttons), Wifi / Update.
   car USB upload/clear are no-ops; auto-rotate/wake-on-movement are hidden (no IMU); controller
   preferences (units, passkey, theme colours, preset count) are in-memory statics, not persisted
   to NVS. The Bluetooth Passkey field sends `AUTHPACKET` with `UPDATEKEY` (cmd 22) as the
-  firmware does; it does not change the browser's connect passkey input.
+  firmware does; in the live page it also updates the browser's passkey input + localStorage
+  (`OAS_BLE_PASSKEY_CHANGED`), while the test emulator has no connect input to sync.
+- `build.sh` refreshes the committed `docs/controller-ui/index.html` copy from `dist/index.html`
+  so the docs demo cannot go stale.
 - The toast is HTML (LVGL has no toast); `SIM.advance(ms)` in the console pumps simulated time.
 - The text fields use LVGL's on-screen keyboard; sliders use the real slider event handler.
 

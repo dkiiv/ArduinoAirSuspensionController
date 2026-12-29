@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Air suspension controller — real LVGL UI (WASM)</title>
 <style>
   :root { --bg:#0b0c0e; --panel:#14161a; --line:#22262b; --text:#e8eaed; --dim:#9aa1a8; --accent:#4c8dff; --red:#c62828; }
@@ -23,15 +23,17 @@
   .check { display:flex; align-items:center; gap:8px; margin:8px 0; color:var(--text); }
   .check input { accent-color:var(--accent); width:16px; height:16px; }
   .readout { font:12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--dim); white-space:pre-wrap; border-top:1px solid var(--line); padding-top:12px; margin-top:4px; }
+  .stagecol { flex:1 1 auto; min-width:0; }
   .stage { position:relative; }
-  canvas { display:block; width:960px; height:auto; max-width:calc(100vw - 380px); aspect-ratio:3/2; background:#000; border:1px solid var(--line); border-radius:10px; image-rendering:pixelated; touch-action:none; cursor:pointer; }
+  canvas { display:block; margin:0 auto; width:960px; height:auto; max-width:calc(100vw - 380px); aspect-ratio:3/2; background:#000; border:1px solid var(--line); border-radius:10px; image-rendering:pixelated; touch-action:none; cursor:pointer; }
   .toast { position:absolute; left:50%; top:24px; transform:translateX(-50%) translateY(-8px); background:#1c2430; color:#fff; border:1px solid var(--accent); border-radius:999px; padding:8px 18px; font-weight:600; opacity:0; transition:opacity .15s, transform .15s; pointer-events:none; white-space:nowrap; }
   .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
-  .status { position:absolute; left:8px; bottom:8px; color:#6b7178; font-size:11px; pointer-events:none; }
-  /* Phone: stack the controls, let the canvas fill the width. */
+  .status { margin-top:6px; color:#6b7178; font-size:11px; text-align:center; }
+  /* Phone: stage/canvas first so the LVGL screen is visible without scrolling, controls below. */
   @media (max-width: 900px) {
     .wrap { flex-direction: column; padding: 10px; gap: 12px; }
     .panel { width: 100%; }
+    .stagecol { order: -1; width: 100%; }
     canvas { width: 100%; max-width: 100%; }
   }
 </style>
@@ -61,17 +63,19 @@
     </div>
     <div class="row">
       <label class="lbl"><span>Orientation (test/demo only)</span></label>
-      <div class="gears two" id="orient">
-        <button data-land="1" class="on">Landscape</button>
-        <button data-land="0">Portrait</button>
+      <div class="gears two" id="orient" role="group" aria-label="Screen orientation">
+        <button data-land="1" class="on" aria-pressed="true">Landscape</button>
+        <button data-land="0" aria-pressed="false">Portrait</button>
       </div>
     </div>
     <div class="readout" id="readout">loading…</div>
   </div>
-  <div class="stage">
-    <canvas id="lcd" width="480" height="320"></canvas>
-    <div class="toast" id="toast"></div>
-    <div class="status" id="status"></div>
+  <div class="stagecol">
+    <div class="stage">
+      <canvas id="lcd" width="480" height="320"></canvas>
+      <div class="toast" id="toast"></div>
+    </div>
+    <div class="status" id="status" role="status"></div>
   </div>
 </div>
 <script>/*__SIM_JS__*/</script>
@@ -92,7 +96,8 @@
   var gearNames = ['', 'P', 'R', 'N', 'D'];
   var orient = document.getElementById('orient');
 
-  // 2x crisp pixels, scaled down to the pane / viewport so portrait (320x480) fits on screen too.
+  // Canvas backing store is native WxH (480x320 landscape / 320x480 portrait); CSS scales it
+  // up pixelated (image-rendering:pixelated) to fit the pane/viewport.
   function fitCanvas() {
     var cw = W * 2, ch = H * 2;
     var phone = window.innerWidth <= 900;
@@ -148,7 +153,11 @@
     syncControls(st);
     if (st.dispW && st.dispH) setScreenSize(st.dispW, st.dispH);
     var ob = orient.querySelectorAll('button');
-    for (var j = 0; j < ob.length; j++) ob[j].classList.toggle('on', (ob[j].dataset.land === '1') === (st.dispW > st.dispH));
+    for (var j = 0; j < ob.length; j++) {
+      var on = (ob[j].dataset.land === '1') === (st.dispW > st.dispH);
+      ob[j].classList.toggle('on', on);
+      ob[j].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
     var toastMs = mod._sim_toast_ms();
     var text = mod.UTF8ToString(mod._sim_toast_text());
     if (text && toastMs > 0) {

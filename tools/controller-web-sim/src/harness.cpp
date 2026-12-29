@@ -256,6 +256,11 @@ static void handleRestRx(const uint8_t *data, int len)
     BTOasPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
     memcpy(&pkt, data, len > (int)BTOAS_PACKET_SIZE ? (int)BTOAS_PACKET_SIZE : len);
+    // Fixed-size REST packets are 104 bytes; ignore short/split notifications instead of
+    // acting on zero-padded partial data.
+    if ((pkt.cmd == PRESETREPORT || pkt.cmd == GETCONFIGVALUES || pkt.cmd == AUTHPACKET) &&
+        len < (int)BTOAS_PACKET_SIZE)
+        return;
 
     if (pkt.cmd == AUTHPACKET)
     {
@@ -504,8 +509,16 @@ static int g_dispW = DISPLAY_WIDTH, g_dispH = DISPLAY_HEIGHT; // logical size; s
 int getScreenWidth() { return g_dispW; }
 int getScreenHeight() { return g_dispH; }
 bool isLandscape() { return g_dispW > g_dispH; }
-float getScaleX() { return getScreenWidth() / 240.0f; }
-float getScaleY() { return getScreenHeight() / 240.0f; }
+float getScaleX()
+{
+    const int currentWidth = isLandscape() ? getScreenHeight() : getScreenWidth();
+    return currentWidth / 240.0f;
+}
+float getScaleY()
+{
+    const int currentHeight = isLandscape() ? getScreenWidth() : getScreenHeight();
+    return currentHeight / 320.0f;
+}
 int getBaseWidth() { return 240; }
 int getBaseHeight() { return 320; }
 
@@ -524,10 +537,30 @@ static bool g_swipeNavigation = false;
 static bool g_showBattery = false;
 static byte g_presetButtonCount = MAX_PROFILE_COUNT;
 
+#ifdef __EMSCRIPTEN__
+EM_JS(void, em_ble_passkey_changed, (uint32_t passkey), {
+    if (typeof window !== 'undefined' && window.OAS_BLE_PASSKEY_CHANGED) {
+        try {
+            window.OAS_BLE_PASSKEY_CHANGED(passkey);
+        } catch (e) {
+            console.error('OAS_BLE_PASSKEY_CHANGED failed', e);
+        }
+    }
+});
+#else
+static void em_ble_passkey_changed(uint32_t) {}
+#endif
+
 int getunitsMode() { return g_unitsMode; }
 void setunitsMode(int v) { g_unitsMode = v; }
 uint32_t getblePasskey() { return g_blePasskey; }
-void setblePasskey(uint32_t v) { g_blePasskey = v; }
+void setblePasskey(uint32_t v)
+{
+    if (g_blePasskey == v)
+        return;
+    g_blePasskey = v;
+    em_ble_passkey_changed(v); // keep live.html passkey field + localStorage in sync
+}
 uint32_t getscreenDimTimeM() { return g_screenDimTimeM; }
 void setscreenDimTimeM(uint32_t v) { g_screenDimTimeM = v; }
 unsigned long getScreenDimTimeMs() { return 60UL * 1000UL * g_screenDimTimeM; }
@@ -1331,6 +1364,15 @@ SIM_EXPORT void sim_touch(int pressed, int x, int y)
     g_touchY = y;
     g_touchDown = pressed != 0;
 }
+
+// Safety release for a missed pointerup/tab hide: cancel any held touch and close every
+// valve (live transport emits a 0-bitset valve write when bits were held).
+SIM_EXPORT void sim_release_valves()
+{
+    g_touchDown = false;
+    closeValves();
+}
+SIM_EXPORT uint32_t sim_get_passkey() { return g_blePasskey; }
 
 SIM_EXPORT void sim_set_linked(int linked)
 {

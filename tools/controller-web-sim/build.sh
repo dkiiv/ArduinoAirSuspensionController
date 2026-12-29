@@ -115,7 +115,7 @@ printf 'cxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\ncxx %s\nc %s\nc %s\nc %s
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
 
 # --- link ------------------------------------------------------------------
-EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf"
+EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf,_sim_release_valves,_sim_get_passkey,_sim_set_landscape,_sim_landscape"
 echo "linking dist/sim.js"
 em++ -O2 "$OBJ"/*.o -o "$DIST/sim.js" \
   -sMODULARIZE=1 -sEXPORT_NAME=createSim -sSINGLE_FILE=1 -sENVIRONMENT=web \
@@ -145,6 +145,12 @@ sim = sim.replace('</script', '<\\/script')
 pathlib.Path(sys.argv[3]).write_text(shell.replace('/*__SIM_JS__*/', sim))
 EOF
 fi
+
+# --- refresh the committed docs copy so it cannot go stale ------------------
+DOCS_COPY="$ROOT/docs/controller-ui/index.html"
+mkdir -p "$(dirname "$DOCS_COPY")"
+cp -f "$DIST/index.html" "$DOCS_COPY"
+echo "refreshed docs copy: $DOCS_COPY"
 
 ls -lh "$DIST/sim.js" "$DIST/index.html" "$DIST/live.html" 2>/dev/null | awk '{print $5, $9}'
 echo "open: file://$DIST/index.html  file://$DIST/live.html"
