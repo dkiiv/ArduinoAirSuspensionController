@@ -1,12 +1,12 @@
 #include "directdownload.h"
 
 // PlatformIO release envs pass -D RELEASE_TAG_NAME=${sysenv.release_tag_name}.
-// When that env var is unset, the macro is defined but empty — treat like missing.
-#define RELEASE_TAG_NAME_EMPTY_HELPER(x) x##1
-#define RELEASE_TAG_NAME_IS_EMPTY(x) RELEASE_TAG_NAME_EMPTY_HELPER(x)
-#if !defined(RELEASE_TAG_NAME) || (RELEASE_TAG_NAME_IS_EMPTY(RELEASE_TAG_NAME) == 1)
-#undef RELEASE_TAG_NAME
-#define RELEASE_TAG_NAME build-dev
+// When that env var is unset, the macro is defined but empty. Emptiness is detected by
+// stringifying the macro and checking the first character at runtime, NOT by token-pasting
+// (x##1 breaks for hyphenated tags such as build-local, which paste into `build - local1`).
+// Stringification preserves hyphens verbatim, so any release tag form is accepted.
+#ifndef RELEASE_TAG_NAME
+#define RELEASE_TAG_NAME
 #endif
 
 #define download_firmware_response_success 1
@@ -188,9 +188,13 @@ void downloadUpdate(String SSID, String PASS)
 
     https = new HTTPClient();
 
+    // Empty release tag (env var unset) falls back to build-dev.
+    const char *releaseTag = EVALUATE_AND_STRINGIFY(RELEASE_TAG_NAME);
+    if (!releaseTag[0])
+        releaseTag = "build-dev";
     String url = String("http://oasman-ota.gopro2027.workers.dev/?firmware=") +
                  String(FIRMWARE_RELEASE_NAME) +
-                 "&tag=" + String(EVALUATE_AND_STRINGIFY(RELEASE_TAG_NAME));
+                 "&tag=" + String(releaseTag);
 
     log_i("Downloading firmware from %s", url.c_str());
 

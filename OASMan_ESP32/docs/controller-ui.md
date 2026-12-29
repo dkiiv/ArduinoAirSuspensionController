@@ -31,8 +31,8 @@ a stance. Cyan ticks show each end's target. A green riser joins the needles, am
 not speed-dependent. Hidden while moving with valid data, or while offline. In NoData both screens
 stay fully usable (Manual drives the valves over BLE only), so the suspension can still be controlled
 if the CAN bridge fails. The action area splits 75 % / 12.5 % / 12.5 %.
-Landscape (right column 172 x 304): Air out is 172 x 228 and two 86 x 76 buttons sit under it.
-Portrait (bottom band 296 x 104): Air out is 218 x 104 and two 74 x 52 buttons are stacked beside it.
+Landscape (right column 172 x 304): Air out is 172 x 220 and two 82 x 76 tool buttons sit under it (8 px gutters).
+Portrait (bottom band 296 x 104): Air out is 296 x 104 and two 74 x 48 tool buttons are stacked beside it (8 px gap).
 - **Manual** shows two stacked chevrons (LV_SYMBOL_UP over LV_SYMBOL_DOWN: raise or lower) and opens
   the upstream manual-control screen
   full screen, with a Back button top-left: the six hold-to-move pills (front driver, front axle,
@@ -81,7 +81,7 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
 - **Scale:** quiet rail `#30353A`, marks `#6A7178`, needles white `#EDEFF1` with ink letters;
   riser neutral `#4A5157`, amber `#FFB020` only while the front and rear are apart in a stance.
 - **Type:** Montserrat (SemiBold 30 for keys and the action label, SemiBold 20 for needle letters,
-  Medium 18/16 for messages and secondary). Four subset Montserrat fonts in
+  messages, Back and pill names — secondary/values are >=20 px; 16-18 px labels are not used). Four subset Montserrat fonts in
   `Wireless_Controller/src/ui/fonts/` replace the earlier B612 fonts.
 - **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
   linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
@@ -143,8 +143,8 @@ version_num=test release_tag_name=build-local pio run -e manifold_v4_release
 ```
 
 The controller and manifold builds succeed. Host tests (`OASMan_ESP32/test/run_tests.sh`,
-`Wireless_Controller/test/run_tests.sh`) all pass, including 48/48 stance-rule checks and 25/25
-motion-interlock checks.
+`Wireless_Controller/test/run_tests.sh`) all pass (OASMan 360 checks; Wireless 193 checks),
+including 53/53 stance-rule checks and 25/25 motion-interlock checks.
 
 ## Not verified yet (needs the car / bench)
 

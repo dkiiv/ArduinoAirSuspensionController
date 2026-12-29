@@ -343,6 +343,23 @@ static void test_vehicle_state(void)
           "no frames -> no flags, zero values");
     check(r.version == CAN_REPORT_VERSION && r.seq == 0 && r.uptime_ms == 0, "report header/version/seq");
 
+    { // P2-5: a frame timestamped exactly at boot (now_ms == 0) must count as seen.
+        vehicle_state_t s0;
+        vehicle_state_init(&s0, &g_tesla);
+        uint8_t d0[8];
+        frame_speed(d0, 1000);
+        vehicle_state_on_frame(&s0, 0, 0x257, d0, 8, 0);
+        frame_gear(d0, 4);
+        vehicle_state_on_frame(&s0, 0, 0x118, d0, 8, 0);
+        vehicle_state_build_report(&s0, 0, &r);
+        check((r.flags & CAN_REPORT_FLAG_AWAKE) && (r.flags & CAN_REPORT_FLAG_BUS0_ALIVE) &&
+                  !(r.flags & CAN_REPORT_FLAG_BUS1_ALIVE),
+              "frame at now_ms==0 -> awake + bus0 alive");
+        check((r.flags & CAN_REPORT_FLAG_SPEED_VALID) && r.speed_ms10 == 1111 &&
+                  (r.flags & CAN_REPORT_FLAG_GEAR_VALID) && r.gear == CAN_GEAR_D,
+              "frame at now_ms==0 decodes speed + gear");
+    }
+
     frame_speed(d, 1000); // 40 km/h = 11.11 m/s
     vehicle_state_on_frame(&s, 0, 0x257, d, 8, 1000);
     frame_gear(d, 4);
@@ -444,6 +461,51 @@ static void test_vehicle_state(void)
     check(r.flags == 0, "no traffic past awake timeout -> no flags (car asleep)");
 }
 
+static void test_valmany_and_twosna(void)
+{
+    printf("VAL_ tables >8 entries + multiple SNA texts\n");
+    char err[192];
+    car_profile_t mp;
+    check(car_profile_load(&mp, "fixtures/valmany", err, sizeof(err)), "loads valmany fixture (10-entry VAL_)");
+    if (mp.valid)
+    {
+        check(mp.gear_count == 4 && car_profile_gear(&mp, 6) == CAN_GEAR_P && car_profile_gear(&mp, 7) == CAN_GEAR_R &&
+                  car_profile_gear(&mp, 8) == CAN_GEAR_N && car_profile_gear(&mp, 9) == CAN_GEAR_D,
+              "late P/R/N/D gear entries (7-10) derive despite >8 VAL_ pairs");
+        const char *wanted[1] = {"ManyGear"};
+        dbc_signal_t sig;
+        check(dbc_lookup_signals("fixtures/valmany/many.dbc", wanted, 1, &sig, err, sizeof(err)) == 1 &&
+                  sig.val_count == 10,
+              "DBC_VAL_MAX 16 retains all 10 VAL_ pairs");
+    }
+    else
+    {
+        printf("    err: %s\n", err);
+    }
+    car_profile_t tp;
+    check(car_profile_load(&tp, "fixtures/twosna", err, sizeof(err)), "loads twosna fixture");
+    check(tp.valid && tp.defs[CP_SPEED].sna_raw == 254, "multiple SNA texts: first SNA (254) wins, not 255");
+}
+
+static void test_gearmap_strictness(void)
+{
+    printf("gear_map strict parsing (base 10, whole token)\n");
+    char err[192];
+    car_profile_t gp;
+    check(car_profile_load(&gp, "fixtures/gearmap", err, sizeof(err)) && gp.valid && gp.gear_count == 4 &&
+              car_profile_gear(&gp, 1) == CAN_GEAR_P && car_profile_gear(&gp, 4) == CAN_GEAR_D,
+          "gear_map 1:P,2:R,3:N,4:D valid");
+    check(!car_profile_load(&gp, "fixtures/gearmap_junk", err, sizeof(err)) && strstr(err, "bad gear_map") != NULL,
+          "gear_map 1x:P rejected (trailing junk)");
+    check(!car_profile_load(&gp, "fixtures/gearmap_octal", err, sizeof(err)) && strstr(err, "bad gear_map") != NULL,
+          "gear_map 08:P rejected (leading zero / octal trap)");
+    check(!car_profile_load(&gp, "fixtures/gearmap_neg", err, sizeof(err)) && strstr(err, "bad gear_map") != NULL,
+          "gear_map -1:P rejected (negative)");
+    check(!car_profile_load(&gp, "fixtures/gearmap_overflow", err, sizeof(err)) &&
+              strstr(err, "bad gear_map") != NULL,
+          "gear_map overflowing raw rejected");
+}
+
 static void test_report_packet(void)
 {
     printf("packet encoding (CANREPORT v3)\n");
@@ -484,6 +546,20 @@ static void test_report_packet(void)
     check(can_bridge_auth_result(auth, sizeof(auth)) == 1, "auth success classifies as 1");
     auth[8] = 2;
     check(can_bridge_auth_result(auth, sizeof(auth)) == 2, "auth fail classifies as 2");
+    can_bridge_put_le32(auth + 8, 3);
+    check(can_bridge_auth_result(auth, sizeof(auth)) == 3, "auth update-key (result 3) classifies as 3");
+    can_bridge_put_le32(auth + 8, 999);
+    check(can_bridge_auth_result(auth, sizeof(auth)) == 0, "auth unknown result 999 is not an auth response (0)");
+    check(can_bridge_auth_result(auth, sizeof(auth) - 1) == 0, "short auth payload is not an auth response");
+    { // Scrub helper (shared header): keep only the result, drop secrets.
+        uint8_t scrubbed[CAN_BRIDGE_BTOAS_SIZE];
+        can_bridge_encode_auth_key(scrubbed, 202778, 0x11223344u);
+        scrubbed[8] = 1; // success result
+        can_bridge_scrub_auth_response(scrubbed);
+        check(scrubbed[8] == 1 && scrubbed[4] == 0 && scrubbed[5] == 0 && scrubbed[6] == 0 && scrubbed[7] == 0 &&
+                  scrubbed[12] == 0 && scrubbed[13] == 0 && scrubbed[14] == 0 && scrubbed[15] == 0 && scrubbed[16] == 0,
+              "scrub_auth_response keeps result, zeroes passkey/role/bridge key");
+    }
 }
 
 int main(void)
@@ -493,6 +569,8 @@ int main(void)
     test_generic_profile();
     test_edge_profile();
     test_val_before_sg_and_msg_dlc();
+    test_valmany_and_twosna();
+    test_gearmap_strictness();
     if (g_tesla.valid)
     {
         test_signal_decode();

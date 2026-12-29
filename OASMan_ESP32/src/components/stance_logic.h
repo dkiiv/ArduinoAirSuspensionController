@@ -67,6 +67,18 @@ static inline bool stanceMustEnd(uint8_t stance, uint8_t gear, float mph)
     }
 }
 
+// Switching a stance off needs no live CAN evidence: it must work during caution and when the
+// requested stance is not the active one. Only the active stance itself (or an already-off state)
+// may be switched off; a different active stance is left alone.
+static inline bool stanceOffAllowed(uint8_t current, uint8_t requested)
+{
+    return current == requested || current == STANCE_NONE;
+}
+static inline uint8_t stanceOffNext(uint8_t current, uint8_t requested)
+{
+    return current == requested ? (uint8_t)STANCE_NONE : current;
+}
+
 // An explicit preset load (AirupQuick / height key / RF preset) supersedes an active stance.
 // The internal profile-0 air-out command (shutdown / e-brake) is not a preset selection and
 // must leave an active stance alone.

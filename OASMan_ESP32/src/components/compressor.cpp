@@ -101,9 +101,11 @@ void Compressor::enableDisableOverride(bool enable)
 void Compressor::pauseForVent(uint32_t ms)
 {
     // Uses the existing freeze window: loop() closes the trigger and returns while frozen.
-    const unsigned long until = millis() + ms;
-    if (this->pauseExecutionUntilTime < until)
-        this->pauseExecutionUntilTime = until;
+    // Extend only when the remaining frozen time is shorter than the requested pause
+    // (wrap-safe subtraction form, not an addition-based deadline comparison).
+    const unsigned long now = millis();
+    if ((int32_t)(this->pauseExecutionUntilTime - now) < (int32_t)ms)
+        this->pauseExecutionUntilTime = now + ms;
 }
 
 void Compressor::updateFreezeTimer(unsigned long curTime)
@@ -154,7 +156,7 @@ void Compressor::loop()
     // if compressor is on, check if it is frozen by checking every 15 seconds or so the value, and if the change is less than 3psi then tell the compressor to pause for a bit. if compressor is not running, continually update last read time and pressure.
     if (this->s_trigger.isOpen() && !isAnyWheelActive())
     {
-        if (this->lastFreezeTime + FREEZE_TIME_CHECK_MS < curTime)
+        if ((uint32_t)(curTime - this->lastFreezeTime) > FREEZE_TIME_CHECK_MS)
         {
 
             float changeOverLastTimeframe = this->getTankPressure() - this->freezeTimerLastReadValue;

@@ -258,7 +258,7 @@ bool isVehicleParked(bool dontTrustEBrakeAlone, bool requireBothAccAndEbrake_or_
 bool isParkedForRemote()
 {
 #if ENABLE_CAN_BRIDGE
-    if (vehicleSignalsBridgeSeenRecently(UINT32_MAX))
+    if (vehicleSignalsBridgeEverSeen())
     {
         VehicleSignals v;
         return vehicleSignalsGet(v) && v.awake && v.gearValid && v.gear == CAN_GEAR_P && v.speedValid &&

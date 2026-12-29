@@ -15,7 +15,7 @@
 #include "signal_decode.h"
 
 #define DBC_NAME_MAX 64
-#define DBC_VAL_MAX 8
+#define DBC_VAL_MAX 16
 #define DBC_VAL_TEXT_MAX 24
 
 typedef struct

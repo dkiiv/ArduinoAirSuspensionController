@@ -280,6 +280,8 @@ static uint32_t s_clearSince[4];
 void Wheel::armGoalInternal(int newGoal, bool onlyAirUp, std::function<void()> onComplete, GoalSource source,
                             bool twist)
 {
+    if (newGoal < 0)
+        return; // narrowed to byte below; never wrap a negative goal
     this->pressureGoal = (byte)newGoal;
     this->routineStartTime = millis();
     this->onlyAirUp = onlyAirUp;
@@ -334,6 +336,9 @@ bool Wheel::initPressureGoalInternal(int newPressure, bool onlyAirUp, std::funct
                                      GoalSource source, bool twist)
 {
     std::lock_guard<std::recursive_mutex> lk(goalMx);
+    // Goals are narrowed to a byte in armGoalInternal: reject negatives before any narrowing.
+    if (newPressure < 0)
+        return false;
 #if ENABLE_CAN_BRIDGE
     // Height-mode valve-response guard tripped: block automatic height goals until the sensor
     // reading changes plausibly. Explicit User commands are still executed.
@@ -658,7 +663,7 @@ bool Wheel::achieveFineGoal()
         {
             return false; // cancelled
         }
-        if (millis() > this->routineStartTime + ROUTINE_TIMEOUT_MS)
+        if ((uint32_t)(millis() - this->routineStartTime) > ROUTINE_TIMEOUT_MS)
         {
             return false;
         }
@@ -887,7 +892,7 @@ void Wheel::goalRoutine() {
             const ModeTuning modeTune = getModeTuning(heightMode);
 
             // 10 second timeout in case the tank doesn't have enough air, a sensor is stuck, etc.
-            if (millis() > this->routineStartTime + ROUTINE_TIMEOUT_MS)
+            if ((uint32_t)(millis() - this->routineStartTime) > ROUTINE_TIMEOUT_MS)
             {
                 break;
             }

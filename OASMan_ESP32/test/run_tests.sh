@@ -63,3 +63,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_motion_interlock.cpp \
     -lm -o "$OUT9"
 "$OUT9"
+
+OUT10="${TMPDIR:-/tmp}/oasman_auth_throttle_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../src \
+    test_auth_throttle.cpp \
+    -lm -o "$OUT10"
+"$OUT10"

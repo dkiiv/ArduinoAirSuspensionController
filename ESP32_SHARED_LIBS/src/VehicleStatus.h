@@ -68,11 +68,16 @@ static inline void encodeVehicleStatus(uint8_t *args, const VehicleStatus &v)
     args[VEHICLE_STATUS_OFF_STANCE] = v.stance;
 }
 
-// false (and out zeroed) if the buffer is too short or carries no block of a known version.
+// Stance byte range: 0 none, 1 air out, 2 cheetah, 3 axle lift. Anything above 3 is unknown.
+static inline bool vehicleStatusStanceKnown(uint8_t stance) { return stance <= 3; }
+
+// false (and out zeroed) if the buffer is too short, carries no block of a known version,
+// or carries an unknown stance byte (>3: rejected rather than silently treated as None).
 static inline bool decodeVehicleStatus(const uint8_t *args, size_t len, VehicleStatus &out)
 {
     out = VehicleStatus();
-    if (len < VEHICLE_STATUS_END || args[VEHICLE_STATUS_OFF_VERSION] != VEHICLE_STATUS_VERSION)
+    if (len < VEHICLE_STATUS_END || args[VEHICLE_STATUS_OFF_VERSION] != VEHICLE_STATUS_VERSION ||
+        !vehicleStatusStanceKnown(args[VEHICLE_STATUS_OFF_STANCE]))
         return false;
     const uint8_t flags = args[VEHICLE_STATUS_OFF_FLAGS];
     const uint8_t gear = args[VEHICLE_STATUS_OFF_GEAR];

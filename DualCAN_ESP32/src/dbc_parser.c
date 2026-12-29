@@ -58,7 +58,9 @@ static void parse_val_pairs(char *p, dbc_signal_t *sig)
             bool sna = false;
             for (const char *z = text_start; z + 3 <= q; z++)
                 if (z[0] == 'S' && z[1] == 'N' && z[2] == 'A') { sna = true; break; }
-            if (sna)
+            // First SNA wins: a signal with two SNA texts must keep rejecting the
+            // first raw value, not silently drop it for the later one.
+            if (sna && sig->sna_raw == SIGNAL_NO_SNA)
                 sig->sna_raw = raw;
         }
         if (sig->val_count < DBC_VAL_MAX)

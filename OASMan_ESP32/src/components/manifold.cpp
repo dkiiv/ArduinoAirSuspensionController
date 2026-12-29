@@ -87,16 +87,14 @@ bool Manifold::canOpenDirectionSixValveThreadSafe(Solenoid *toPreMarkAsOpening) 
             ret = false;
         } else {
             // it's not open to pre-mark the tank chamber that it is going to be selected as the one open
-            chamberTank->preMarkSolenoidAsGoingToOpen(toPreMarkAsOpening);
-            ret = true;
+            ret = chamberTank->preMarkSolenoidAsGoingToOpen(toPreMarkAsOpening);
         }
     } else {
         // similar routine for the opposite, we are trying to open exhaust so check if tank is open or pre-marked
         if (chamberTank->isOpen() || chamberTank->hasAnyReferences()) {
             ret = false;
         } else {
-            chamberExhaust->preMarkSolenoidAsGoingToOpen(toPreMarkAsOpening);
-            ret = true;
+            ret = chamberExhaust->preMarkSolenoidAsGoingToOpen(toPreMarkAsOpening);
         }
     }
     xSemaphoreGive(chamberCheckMutex);

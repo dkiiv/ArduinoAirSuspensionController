@@ -9,6 +9,7 @@
 #include "bitmaps.h"
 #include "manifoldSaveData.h"
 #include "airSuspensionUtil.h"
+#include "stance.h"
 #include "tasks/tasks.h"
 #include <directdownload.h>
 
@@ -25,6 +26,8 @@ void setup()
     SPIFFS.begin(true);
 
     beginSaveData();
+
+    stanceSetup();
 
     // Check if in update mode and ignore everything else and just start the web server.
     if (getupdateMode())

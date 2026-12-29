@@ -4,6 +4,7 @@
 #include <VehicleStatus.h>
 #include <MotionInterlock.h>
 #include "../vehicleSignals.h"
+#include "auth_throttle.h"
 #include "../heightHold.h"
 #include "../stance.h"
 #include "../components/profile_index.h"
@@ -133,6 +134,7 @@ void addAuthed(hci_con_handle_t conn_id)
     authedClients.insert(conn_id);
 }
 static void releaseBleHeldValves(hci_con_handle_t conn_id);
+static AuthThrottle s_authThrottle;
 void addCanBridge(hci_con_handle_t conn_id)
 {
     // A UI handle that re-authenticates as the bridge keeps no actuation rights: release what it held.
@@ -366,7 +368,17 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
             AuthPacket *ap = ((AuthPacket *)&rxRestPacket);
             if (ap->getBleAuthResult() == AuthResult::AUTHRESULT_WAITING)
             {
-                // AUTH REQUEST
+                // AUTH REQUEST: brute-force throttle first. While locked, the passkey/key are
+                // not checked and the attempt is not counted (so the lock is not extended).
+                if (!s_authThrottle.isAllowed(con_handle, (uint32_t)millis()))
+                {
+                    dropAuthPrivileges(con_handle);
+                    ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
+                    Serial.printf("Auth ignored: throttled on handle %i\n", con_handle);
+                    can_bridge_scrub_auth_response(rxRestPacket.tx());
+                    packetMover::sendRestPacket(ap, con_handle);
+                    return 0;
+                }
                 if (ap->getBlePasskey() == getblePasskey())
                 {
 #if ENABLE_CAN_BRIDGE
@@ -395,11 +407,13 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                         // a non-default per-vehicle key (unless deliberate setup mode), and is single-client
                         // (the already-connected bridge handle may re-authenticate itself).
                         dropAuthPrivileges(con_handle);
+                        s_authThrottle.recordFailure(con_handle, (uint32_t)millis());
                         ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                         Serial.println("CAN bridge auth rejected: key mismatch/default or bridge already connected");
                     }
                     else
                     {
+                        s_authThrottle.recordSuccess(con_handle, (uint32_t)millis());
                         ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
                         addAuthed(con_handle);
                         if (wantsBridge)
@@ -419,6 +433,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                     }
 #else
                     // Optional CAN-bridge feature disabled: normal upstream UI auth only.
+                    s_authThrottle.recordSuccess(con_handle, (uint32_t)millis());
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_SUCCESS);
                     addAuthed(con_handle);
 #endif
@@ -426,6 +441,7 @@ static int att_write_callback(hci_con_handle_t con_handle, uint16_t att_handle, 
                 else
                 {
                     dropAuthPrivileges(con_handle);
+                    s_authThrottle.recordFailure(con_handle, (uint32_t)millis());
                     ap->setBleAuthResult(AuthResult::AUTHRESULT_FAIL);
                 }
                 // Do not echo the request secrets through the queued response / shared REST read
@@ -1004,8 +1020,12 @@ void runReceivedPacket(hci_con_handle_t con_handle, BTOasPacket *packet)
     case BTOasIdentifier::AUTHPACKET:
         if (((AuthPacket *)packet)->getBleAuthResult() == AuthResult::AUTHRESULT_UPDATEKEY)
         {
-            if (((AuthPacket *)packet)->getBlePasskey() != getblePasskey())
+            // Passkey changes are rate-limited (and blocked while auth-locked) so a captured
+            // handle cannot rotate the passkey at will.
+            if (s_authThrottle.updateKeyAllowed(con_handle, (uint32_t)millis()) &&
+                ((AuthPacket *)packet)->getBlePasskey() != getblePasskey())
             {
+                s_authThrottle.recordUpdateKey(con_handle, (uint32_t)millis());
                 setblePasskey(((AuthPacket *)packet)->getBlePasskey());
             }
         }

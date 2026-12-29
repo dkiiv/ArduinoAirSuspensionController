@@ -30,9 +30,10 @@ DualCAN_ESP32/dbc/
 > `ble_name=CHG-0000` and `bridge_key=0x00000000`. The bridge loads the DBC and keeps decoding CAN
 > frames, but provisioning is fail-closed, so BLE stays disabled until you set a unique `ble_name`
 > (1..8 chars, matching the manifold's saved BLE name, not the shared default `OASMan`) and a
-> non-zero, non-default `bridge_key` (matching the manifold's non-default
-> `-DCAN_BRIDGE_AUTH_KEY`; the manifold also rejects its default key unless built with
-> `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`). See **Provisioning** below.
+> unique non-zero, non-default bridge key (matching the manifold's non-default
+> `-DCAN_BRIDGE_AUTH_KEY`; either `bridge_key=` in this file or a non-default
+> `-DCAN_BRIDGE_AUTH_KEY` build flag — the profile value wins when present, the macro is the
+> fallback when `bridge_key=` is omitted). See **Provisioning** below.
 
 The folder is the PlatformIO data directory (`data_dir = dbc` in `platformio.ini`). It is flashed into the
 board's SPIFFS partition (`spiffs`, 0x210000, 1.875 MB) as a filesystem image; at boot the firmware mounts
@@ -68,7 +69,7 @@ signals. Confirm the harness exposes both CAN pairs before installing.
 
 | Role | DBC signal | Bus / ID | Layout (from the DBC) | Notes |
 |---|---|---|---|---|
-| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 12\|12 @1+ (0.08, -40) kph, range -40..285 | SNA raw 4095; values down to -0.14 m/s accepted and clamped to 0 (more negative rejected); sent as 0.01 m/s |
+| speed | `DI_vehicleSpeed` | 0 / 0x257 (599) | 12\|12 @1+ (0.08, -40) kph, range -40..285 | SNA raw 4095; report layer accepts values down to -0.14 m/s and clamps them to 0 (more negative rejected); sent as 0.01 m/s |
 | gear | `DI_gear` | 0 / 0x118 (280) | 21\|3 @1+ (1, 0), range 0..7 | `VAL_`: 1=P 2=R 3=N 4=D; 0=INVALID, 7=SNA |
 | steering | `SCCM_steeringAngle` | 1 / 0x129 (297) | 16\|14 @1+ (0.1, -819.2) deg, range -819.2..819 | only valid when `SCCM_steeringAngleValidity` (30\|2) == 1 and `SCCM_steeringAngleSensorStatus` (14\|2) == 0 |
 
@@ -105,7 +106,9 @@ The decoder is generic. To add a car:
    wheelbase_m=2.875             # metres; 0 disables lateral acceleration
    steer_ratio=12.0              # steering wheel degrees per road-wheel degree (1.0 = DBC is road-wheel angle)
    ble_name=OASM-01             # REQUIRED for BLE: exact manifold bleName, 1..8 chars, not "OASMan"
-   bridge_key=0x12345678        # REQUIRED for BLE: unique bridge-role key; match manifold CAN_BRIDGE_AUTH_KEY
+   bridge_key=0x12345678        # for BLE: unique bridge-role key; match manifold CAN_BRIDGE_AUTH_KEY
+                                 # (may be omitted only if built with a non-default, non-zero
+                                 # -DCAN_BRIDGE_AUTH_KEY; the profile value wins when present)
    ```
 
    Rules and limits of the profile/DBC support:
@@ -130,7 +133,8 @@ The decoder is generic. To add a car:
    - `speed_unit`: the bridge needs m/s; set the unit the DBC's scale/offset produces (many DBCs are km/h,
      some mph). The DBC upper bound (`285` in the Tesla DBC) sets the max when sane; the loader overrides
      the decoded speed minimum to -2.0 in the DBC's decoded units (e.g. kph, not m/s) regardless of the
-     DBC, and the report accepts values down to -0.14 m/s and clamps them to 0 (more negative rejected).
+     DBC, and the report layer (not the decoder) accepts values down to -0.14 m/s and clamps them to 0
+     (more negative rejected).
    - Steering: give the **steering wheel** angle (not road-wheel angle) and set `steer_ratio` to the car's
      steering ratio; set `steer_ratio=1.0` if the DBC signal is already road-wheel angle. `steering_validity`
      and `steering_status` are optional gates; when configured, both must be fresh and equal to the `_ok`
@@ -162,8 +166,9 @@ The decoder is generic. To add a car:
 The test suite includes a synthetic non-Tesla fixture (`test/fixtures/generic/`: Motorola speed in mph,
 signed steering on `any` bus, single-letter `VAL_` gear texts) plus an edge-case fixture and a
 `VAL_`-before-`SG_` fixture (`test/fixtures/valfirst/`, also using a 4-byte message to cover DLC
-enforcement), so at least one "other make" path and the DBC parser edge cases are exercised on every
-test run.
+enforcement), a 10-entry `VAL_` fixture (`test/fixtures/valmany/`), a first-SNA-wins fixture
+(`test/fixtures/twosna/`), and strict `gear_map` fixtures (`test/fixtures/gearmap*/`), so at least
+one "other make" path and the DBC parser edge cases are exercised on every test run.
 
 ## Lateral acceleration (derived from steering + speed + wheelbase)
 
@@ -219,9 +224,9 @@ The manifold's existing GATT server is used; no new GATT service.
 
 `awake` = a frame was seen on either bus within 3 s; `busN alive` = within 1 s; each signal is only marked
 valid while a decoded frame is younger than 700 ms (leaving room for the 100 ms report cadence inside the
-manifold's 1 s end-to-end budget). Speed values down to -0.14 m/s (standstill noise / reverse) are accepted
-and clamped to 0. Validity, SNA raw values, range checks, signal bit-fit and message-DLC checks are
-all enforced in the decoder/state (see `test/test_vehicle_state.c`).
+manifold's 1 s end-to-end budget). The report layer accepts speed values down to -0.14 m/s (standstill
+noise / reverse) and clamps them to 0. Validity, SNA raw values, range checks, signal bit-fit and
+message-DLC checks are all enforced in the decoder/state (see `test/test_vehicle_state.c`).
 
 ## Build, flash, test
 
@@ -236,8 +241,9 @@ test/run_tests.sh              # host unit tests (plain gcc): DBC parser, profil
 
 PlatformIO Core >= 6.2.0 is needed for the pinned pioarduino platform. The first build downloads the ESP-IDF
 toolchain (~1 GB); later builds are ~30 s. `test/run_tests.sh` needs no PlatformIO (gcc + libm) and runs
-102 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture, the edge-case fixture
-and the `VAL_`-before-`SG_` / message-DLC fixture.
+118 checks including the real opendbc Tesla DBC, the generic non-Tesla fixture, the edge-case fixture,
+the `VAL_`-before-`SG_` / message-DLC fixture, and the >8-entry `VAL_`, first-SNA, and strict
+`gear_map` fixtures.
 
 Both TWAI controllers run in `TWAI_MODE_LISTEN_ONLY`: the board never ACKs or drives a dominant bit
 (strict read-only). An isolated bench bus with no other ACKing node will not deliver frames — test on the
@@ -254,16 +260,19 @@ decoded values every 10 s. On the board:
 - Verify with a real drive: speed matches the touchscreen, gear follows P/R/N/D, steering sign follows the
   wheel.
 
-- **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg` sets a
-  unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact manifold
-  saved `bleName`, not the shared default `OASMan`) and a unique non-zero `bridge_key=` (not
-  `CAN_BRIDGE_DEFAULT_KEY`); the shipped `dbc/profile.cfg` is a non-connecting placeholder
-  (`ble_name=CHG-0000`, `bridge_key=0x00000000`). Build the manifold with the matching non-default
+- **Provisioning (required, fail-closed):** the bridge refuses to start BLE unless `profile.cfg`
+  sets a unique `ble_name=` (1..8 chars — the manifold advertisement carries at most 8 chars; exact
+  manifold saved `bleName`, not the shared default `OASMan`) and the effective bridge key is unique
+  and non-zero (not `CAN_BRIDGE_DEFAULT_KEY`). The effective key is `bridge_key=` from
+  `profile.cfg` when present, otherwise the compile-time `CAN_BRIDGE_AUTH_KEY` (the profile loader
+  defaults `bridge_key` to that macro), so `bridge_key=` may be omitted when the firmware is built
+  with a non-default, non-zero `-DCAN_BRIDGE_AUTH_KEY=...`; the shipped `dbc/profile.cfg` is a
+  non-connecting placeholder (`ble_name=CHG-0000`, `bridge_key=0x00000000`, which overrides any
+  build-flag key). Build the manifold with the matching non-default
   `-DCAN_BRIDGE_AUTH_KEY=0x...` (the manifold rejects the bridge role unless its build uses that
-  matching non-default key) and set its saved `bleName` to the same name; the bridge sends
-  `bridge_key=` from `profile.cfg` (the `CAN_BRIDGE_AUTH_KEY` macro is only a fallback when
-  `bridge_key=` is omitted). The manifold also rejects BLE names longer than 8 chars. For a
-  deliberate bench/setup session only, build both with `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
+  matching non-default key) and set its saved `bleName` to the same name. The manifold also rejects
+  BLE names longer than 8 chars. For a deliberate bench/setup session only, build both with
+  `-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1`.
 - **BLE transport security (residual risk):** the GATT link is not bonded/encrypted; the UI passkey,
   bridge key and CANREPORT traffic rely on the existing unencrypted BLE transport. On the manifold,
   auth responses are scrubbed to just the result (passkey/role/bridge key not echoed), bridge handles
@@ -310,6 +319,6 @@ decoded values every 10 s. On the board:
 | `src/can_bus.c/.h` | dual TWAI (v2 API), STB pins, bus-off recovery, read-only |
 | `src/ble_bridge.c/.h` | NimBLE central: scan → connect → MTU → discover → subscribe → auth → CANREPORT |
 | `src/main.c` | SPIFFS mount, profile load, CAN bitrate from profile, init + main loop |
-| `test/test_vehicle_state.c`, `test/run_tests.sh` | 102 host checks (real opendbc DBC + generic + edge + valfirst fixtures) |
+| `test/test_vehicle_state.c`, `test/run_tests.sh` | 118 host checks (real opendbc DBC + generic + edge + valfirst + valmany/twosna/gearmap fixtures) |
 | `test/fixtures/generic/` | synthetic non-Tesla DBC + profile used by the host tests |
 | `test/fixtures/valfirst/` | `VAL_`-before-`SG_` DBC + 4-byte message fixture used by the host tests |

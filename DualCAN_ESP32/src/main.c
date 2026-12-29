@@ -101,9 +101,23 @@ void app_main(void)
         }
     }
 
+    // Per-bus init: a fault on one bus must not take down the other bus or BLE.
+    // can_bus_* guard on a NULL handle, so a failed (zeroed) bus is inert in the
+    // loop below while the surviving bus still decodes; bus-alive flags report
+    // the dead one. If both fail the device/BLE still start (BLE may stay
+    // unprovisioned as before) rather than reboot-looping on ESP_ERROR_CHECK.
+    // Hardware-level only: verify on a bench with one bus unplugged.
     can_bus_t can0, can1;
-    ESP_ERROR_CHECK(can_bus_init(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, bitrate));
-    ESP_ERROR_CHECK(can_bus_init(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, bitrate));
+    memset(&can0, 0, sizeof(can0));
+    memset(&can1, 0, sizeof(can1));
+    esp_err_t can0_err = can_bus_init(&can0, 0, PIN_CAN0_TX, PIN_CAN0_RX, PIN_CAN0_STB, bitrate);
+    if (can0_err != ESP_OK)
+        ESP_LOGE(TAG, "CAN0 init failed (%s): continuing without CAN0", esp_err_to_name(can0_err));
+    esp_err_t can1_err = can_bus_init(&can1, 1, PIN_CAN1_TX, PIN_CAN1_RX, PIN_CAN1_STB, bitrate);
+    if (can1_err != ESP_OK)
+        ESP_LOGE(TAG, "CAN1 init failed (%s): continuing without CAN1", esp_err_to_name(can1_err));
+    if (can0_err != ESP_OK && can1_err != ESP_OK)
+        ESP_LOGE(TAG, "both CAN buses failed to initialise: BLE/profile state still initialised, no CAN frames will decode");
 
     vehicle_state_t vs;
     vehicle_state_init(&vs, &profile);
@@ -127,9 +141,10 @@ void app_main(void)
     else
     {
         ESP_LOGE(TAG, "BLE disabled: not provisioned. Set unique ble_name= (1..%d chars, exact manifold bleName, "
-                      "not 'OASMan') and bridge_key= (non-zero, not default) in profile.cfg and build the manifold with "
-                      "the matching -DCAN_BRIDGE_AUTH_KEY=...; or build this firmware with "
-                      "-DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 for a deliberate bench setup.",
+                      "not 'OASMan') and a unique non-zero bridge_key (not default) — either bridge_key= in "
+                      "profile.cfg or a non-default -DCAN_BRIDGE_AUTH_KEY= build flag (profile value wins) — "
+                      "and build the manifold with the matching -DCAN_BRIDGE_AUTH_KEY=...; or build this "
+                      "firmware with -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 for a deliberate bench setup.",
                  CAN_BRIDGE_BLE_NAME_MAX);
     }
     uint32_t last_report = 0;

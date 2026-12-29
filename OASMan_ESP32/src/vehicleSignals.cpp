@@ -210,3 +210,11 @@ bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs)
     const uint32_t ref = everFresh ? lastFresh : connectedAt;
     return (uint32_t)(millis() - ref) <= withinMs;
 }
+
+bool vehicleSignalsBridgeEverSeen()
+{
+    portENTER_CRITICAL(&vsMux);
+    const bool everSeen = s_everReport || s_everConnected;
+    portEXIT_CRITICAL(&vsMux);
+    return everSeen;
+}

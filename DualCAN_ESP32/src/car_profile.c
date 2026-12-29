@@ -1,6 +1,7 @@
 #include "car_profile.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,8 +121,14 @@ static bool parse_gear_map(const char *val, car_profile_t *p)
         char *r = trim(tok);
         char *g = trim(colon + 1);
         char *end = NULL;
-        unsigned long long raw = strtoull(r, &end, 0);
-        if (end == r || !g || !*g)
+        errno = 0;
+        // Base 10 only, whole token only: base 0 would read "08" as 0 (octal) and
+        // silently truncate "1x" to 1; strtoull would also wrap a leading '-'.
+        // A leading zero on a multi-digit token is rejected for the same reason.
+        if (!*r || *r == '-' || (r[0] == '0' && r[1] != '\0'))
+            return false;
+        unsigned long long raw = strtoull(r, &end, 10);
+        if (end == r || !end || *end != '\0' || errno == ERANGE || !g || !*g)
             return false;
         uint8_t code = 0;
         switch (toupper((unsigned char)g[0]))

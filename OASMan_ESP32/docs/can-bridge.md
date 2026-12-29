@@ -7,7 +7,9 @@ them over the manifold's existing BLE GATT server. Read-only: the bridge never t
 **Optional feature:** the manifold-side integration is runtime-enabled only when `ENABLE_CAN_BRIDGE` is `1`
 in `ESP32_SHARED_LIBS/src/user_defines.h` (`0` is the intended upstream-PR default; `origin/main` has no
 such define until this lands; this Tesla branch ships `1`). With `0` the bridge role/auth, bridge-aware
-vehicle-on/in-use gating (helpers remain compiled but are not called), height-hold controller/task and
+vehicle-on/in-use gating (helpers remain compiled; `freshVehicleMoving()`/status notify still run
+in all builds but are inert — `vehicleSignalsGet()` returns false without a bridge, and name-length
+rejection is flag-1 only), height-hold controller/task and
 deferred rise-on-start are runtime-disabled/not created and legacy maintain/sensorless/compressor/RF paths
 are used; `heightHold.cpp`, `heightHoldLogic.cpp` and `stance.cpp` are still compiled and linked (not
 removed by the preprocessor); shared
@@ -230,18 +232,18 @@ log on the bridge side and the on-car validation checklist.
 
 ## Bench verification
 
-- `DualCAN_ESP32/test/run_tests.sh`: 102/102 checks (DBC parser on the real opendbc Tesla DBC + synthetic
-  non-Tesla, edge and VAL_-before-SG_ fixtures; profile loading incl. `bridge_key=`/`ble_name=` and
+- `DualCAN_ESP32/test/run_tests.sh`: 118/118 checks (DBC parser on the real opendbc Tesla DBC + synthetic
+  non-Tesla, edge, VAL_-before-SG_, >8-entry VAL_, first-SNA-wins and strict gear_map fixtures; profile loading incl. `bridge_key=`/`ble_name=` and
   `msg_dlc`; speed/gear/steering scaling; raw gear lookup with scaled DBC gear; SNA/signed
   SNA/implausible/truncated frames invalidate immediately; frame DLC shorter than the declared message
   DLC invalidates even when the signal bits fit; steering validity/status gates; lateral acceleration
   formula + disabled geometry; wrong-bus/unknown ID/short frame rejection; staleness (700 ms),
-  awake/bus-alive, sample age; CANREPORT v3 packet round-trip incl. lateral accel; bridge auth role
-  byte + bridge key).
+  awake/bus-alive (including t=0 frame), sample age; CANREPORT v3 packet round-trip incl. lateral accel; bridge auth role
+  byte + bridge key + auth-result classification/scrub).
 - `OASMan_ESP32/test/run_tests.sh`: 110/110 height-hold checks over 27 scenarios + 22/22 valve-response
   guard checks + 30/30 vehicleSignals checks + 12/12 in-use decision checks + 8/8 profile-index
-  bounds checks + 22/22 vehicle-status block checks + 48/48 stance-rule checks + 25/25
-  motion-interlock checks + 55/55 web-controller compat checks; see `docs/height-hold.md` and
+  bounds checks + 28/28 vehicle-status block checks + 53/53 stance-rule checks + 25/25
+  motion-interlock checks + 17/17 auth-throttle checks + 55/55 web-controller compat checks; see `docs/height-hold.md` and
   `docs/can-bridge.md`.
 - `DualCAN_ESP32`: `pio run -e esp32-c6` builds (ESP-IDF 5.5, ~682 KB image) and `-t buildfs` creates the
   1.875 MB SPIFFS image from `dbc/`. TWAI runs in `TWAI_MODE_LISTEN_ONLY` (no ACK / no dominant bits):

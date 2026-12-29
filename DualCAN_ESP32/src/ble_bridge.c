@@ -160,7 +160,11 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                 ESP_LOGW(TAG, "ignoring short/long REST notification len=%u", len);
                 return 0;
             }
-            os_mbuf_copydata(event->notify_rx.om, 0, len, buf);
+            if (os_mbuf_copydata(event->notify_rx.om, 0, len, buf) != 0)
+            {
+                ESP_LOGW(TAG, "dropping REST notification: os_mbuf_copydata failed");
+                return 0;
+            }
             if (s.state != BB_WAIT_AUTH && s.state != BB_AUTH_SENDING)
                 return 0; // only an auth response while waiting for auth is meaningful
             const int res = can_bridge_auth_result(buf, len);
@@ -296,7 +300,15 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg)
             if (ble_gap_disc_cancel() == 0)
                 start_connect(); // scanning is fully aborted on success: connect now
             else
-                s.state = BB_IDLE; // cancel failed; DISC_COMPLETE (if any) or the retry timer recovers
+            {
+                // Cancel failed: do not leave a stale retry_at_ms, or the next
+                // tick would immediately rescan and lose the recorded peer.
+                // Keep have_peer so a DISC_COMPLETE can still connect; the
+                // deferred retry is the fallback if no DISC_COMPLETE lands.
+                ESP_LOGW(TAG, "ble_gap_disc_cancel failed: deferring rescan");
+                s.state = BB_IDLE;
+                s.retry_at_ms = now_ms() + 2000;
+            }
         }
     }
     else if (event->type == BLE_GAP_EVENT_DISC_COMPLETE)
@@ -312,8 +324,20 @@ static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
     (void)arg;
     if (conn_handle != s.conn_handle)
         return 0;
-    if (error->status == 0 && svc)
+    if (!error)
     {
+        ESP_LOGW(TAG, "service discovery callback with NULL error -> aborting link");
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
+        return 0;
+    }
+    if (error->status == 0)
+    {
+        if (!svc)
+        {
+            ESP_LOGW(TAG, "service discovery success with NULL svc -> aborting link");
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
+            return 0;
+        }
         s.svc_start = svc->start_handle;
         s.svc_end = svc->end_handle;
     }
@@ -334,6 +358,11 @@ static int svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
             ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
     }
+    else
+    {
+        ESP_LOGW(TAG, "service discovery failed status=%d -> aborting link", error->status);
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
+    }
     return 0;
 }
 
@@ -343,8 +372,20 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
     (void)arg;
     if (conn_handle != s.conn_handle)
         return 0;
-    if (error->status == 0 && chr)
+    if (!error)
     {
+        ESP_LOGW(TAG, "characteristic discovery callback with NULL error -> aborting link");
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
+        return 0;
+    }
+    if (error->status == 0)
+    {
+        if (!chr)
+        {
+            ESP_LOGW(TAG, "characteristic discovery success with NULL chr -> aborting link");
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
+            return 0;
+        }
         s.rest_def_handle = chr->def_handle;
         s.rest_val_handle = chr->val_handle;
     }
@@ -372,6 +413,11 @@ static int chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error, cons
             ESP_LOGW(TAG, "descriptor discovery rc=%d", rc);
             ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
+    }
+    else
+    {
+        ESP_LOGW(TAG, "characteristic discovery failed status=%d -> aborting link", error->status);
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
     }
     return 0;
 }
@@ -435,8 +481,20 @@ static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
     (void)arg;
     if (conn_handle != s.conn_handle)
         return 0;
-    if (error->status == 0 && dsc)
+    if (!error)
     {
+        ESP_LOGW(TAG, "descriptor discovery callback with NULL error -> aborting link");
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
+        return 0;
+    }
+    if (error->status == 0)
+    {
+        if (!dsc)
+        {
+            ESP_LOGW(TAG, "descriptor discovery success with NULL dsc -> aborting link");
+            abort_link(BLE_ERR_REM_USER_CONN_TERM);
+            return 0;
+        }
         // Accept only the REST CCCD at its expected handle (value handle + 1), first match only. This
         // keeps another characteristic's CCCD from ever overwriting the REST subscription handle.
         if (chr_val_handle == s.rest_val_handle &&
@@ -463,6 +521,11 @@ static int dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint
             ESP_LOGW(TAG, "CCCD write rc=%d", rc);
             ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
+    }
+    else
+    {
+        ESP_LOGW(TAG, "descriptor discovery failed status=%d -> aborting link", error->status);
+        abort_link(BLE_ERR_REM_USER_CONN_TERM);
     }
     return 0;
 }

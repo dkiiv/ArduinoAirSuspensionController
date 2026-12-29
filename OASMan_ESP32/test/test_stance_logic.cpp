@@ -88,6 +88,15 @@ int main()
     check(fabsf(stanceLevelToHeight(2.0f, 35, 50, 66) - 66.0f) < 0.01f, "2 -> high");
     check(fabsf(stanceLevelToHeight(2.5f, 35, 50, 66) - 66.0f) < 0.01f, "above 2 -> high");
 
+    // Off decisions (no live CAN needed): active stance clears, already-off is true,
+    // a different active stance is left alone (off returns false).
+    check(stanceOffAllowed(STANCE_AIR_OUT, STANCE_AIR_OUT) && stanceOffNext(STANCE_AIR_OUT, STANCE_AIR_OUT) == STANCE_NONE,
+          "off: active stance clears to none");
+    check(stanceOffAllowed(STANCE_NONE, STANCE_CHEETAH), "off: already none is allowed");
+    check(!stanceOffAllowed(STANCE_CHEETAH, STANCE_AIR_OUT), "off: different active stance refused");
+    check(stanceOffNext(STANCE_CHEETAH, STANCE_AIR_OUT) == STANCE_CHEETAH, "off: different stance unchanged");
+    check(stanceOffAllowed(STANCE_AXLE_LIFT, STANCE_AXLE_LIFT), "off: axle lift clears");
+
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

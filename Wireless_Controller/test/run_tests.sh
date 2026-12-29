@@ -21,3 +21,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -O1 \
     test_motion_interlock.cpp \
     -lm -o "$OUT3"
 "$OUT3"
+
+OUT4="${TMPDIR:-/tmp}/oasman_ble_notify_guard_tests"
+g++ -std=c++17 -Wall -Wextra -Werror -O1 \
+    -I ../src \
+    test_ble_notify_guards.cpp \
+    -lm -o "$OUT4"
+"$OUT4"

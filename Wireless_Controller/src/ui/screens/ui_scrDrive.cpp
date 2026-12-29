@@ -18,7 +18,6 @@
 
 LV_FONT_DECLARE(font_mont_30) // Montserrat SemiBold: keys, action label
 LV_FONT_DECLARE(font_mont_20) // Montserrat SemiBold: needle letters
-LV_FONT_DECLARE(font_mont_16) // Montserrat Medium: secondary
 
 ScrDrive scrDrive;
 
@@ -330,7 +329,7 @@ void ScrDrive::build()
     {
         lv_obj_t *up = lv_label_create(manualBtn);
         lv_obj_t *dn = lv_label_create(manualBtn);
-        const lv_font_t *f = land_ ? &lv_font_montserrat_24 : &lv_font_montserrat_16;
+        const lv_font_t *f = &lv_font_montserrat_24; // >=20 px in both orientations (portrait was 16 px)
         lv_obj_set_style_text_font(up, f, 0);
         lv_obj_set_style_text_font(dn, f, 0);
         lv_obj_set_style_text_color(up, lv_color_hex(C_ICON), 0);
@@ -407,9 +406,12 @@ void ScrDrive::loop()
         // degrades the stance mode to NoData.
         movingLock = motionIsMoving(motionStatusCurrent(vs.fresh, vs.ageMs), vs.gearValid, vs.gear,
                                     vs.speedValid, mph);
+        // decodeVehicleStatus already rejects stance bytes > 3; map explicitly and fall
+        // back to None only for the known 0 (never silently swallow an unknown byte).
         if (vs.stance == 1) in.carStance = drive::Stance::AirOut;
         else if (vs.stance == 2) in.carStance = drive::Stance::Cheetah;
         else if (vs.stance == 3) in.carStance = drive::Stance::AxleLift;
+        else in.carStance = drive::Stance::None;
     }
     movingLock_ = movingLock;
     if (movingLock_)

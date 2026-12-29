@@ -121,6 +121,19 @@ int main(void)
     decodeVehicleStatus(args, sizeof(args), out);
     check(args[18] == 0 && !out.gearValid && out.gear == CAN_GEAR_UNKNOWN, "out-of-range gear is unknown");
 
+    // Stance byte validation: 0..3 accepted, >3 rejected (not silently mapped to None).
+    for (uint8_t st = 0; st <= 3; st++)
+    {
+        v = sample(); v.stance = st;
+        encodeVehicleStatus(args, v);
+        check(decodeVehicleStatus(args, sizeof(args), out) && out.stance == st, "stance 0..3 decodes");
+    }
+    encodeVehicleStatus(args, sample());
+    args[VEHICLE_STATUS_OFF_STANCE] = 4;
+    check(!decodeVehicleStatus(args, sizeof(args), out) && out.stance == 0, "stance 4 rejected, output zeroed");
+    args[VEHICLE_STATUS_OFF_STANCE] = 255;
+    check(!decodeVehicleStatus(args, sizeof(args), out), "stance 255 rejected");
+
     printf("\n%d/%d checks passed\n", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

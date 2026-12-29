@@ -8,6 +8,7 @@
 // Please see this for a good reference at some setup auth and ect: https://github.com/h2zero/NimBLE-Arduino/blob/master/examples/NimBLE_Client/NimBLE_Client.ino
 
 #include "ble.h"
+#include "ble_notify_guards.h"
 #include "components/profile_index.h"
 
 #define SERVICE_UUID "679425c8-d3b4-4491-9eb2-3e3d15b625f0"
@@ -170,6 +171,9 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
     {
         if (pBLERemoteCharacteristic->getUUID().toString() == charUUID_Status.toString())
         {
+            // Length guard before ANY cast/field read (args32[3] needs byte 19).
+            if (!btNotifyStatusLengthOk(length))
+                return;
             timeoutMS = millis() + 5000;
             hasReceivedStatus = true;
 
@@ -204,10 +208,13 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
     }
     if (pBLERemoteCharacteristic->getUUID().toString() == charUUID_Rest.toString())
     {
+        // Length guard before ANY cast/field read (cmd needs 2 bytes).
+        if (!btNotifyRestLengthOk(length))
+            return;
         timeoutMS = millis() + 5000;
         BTOasPacket *pkt = (BTOasPacket *)pData;
         log_i("Rest packet received: %i", pkt->cmd);
-        if (pkt->cmd == AUTHPACKET)
+        if (pkt->cmd == AUTHPACKET && btNotifyAuthLengthOk(length))
         {
             log_i("Auth packet received");
             authenticationResult = ((AuthPacket *)pkt)->getBleAuthResult();
@@ -221,6 +228,8 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             {
             case PRESETREPORT:
             {
+                if (!btNotifyPresetLengthOk(length))
+                    break;
                 PresetPacket *profile = (PresetPacket *)pkt;
                 const int profileIdx = profile->getProfile();
                 if (!profileIndexValid(profileIdx, MAX_PROFILE_COUNT))
@@ -235,10 +244,14 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
                 break;
             }
             case GETCONFIGVALUES:
+                if (!btNotifyFullPacketLengthOk(length))
+                    break;
                 memcpy(util_configValues.args, pkt->args, sizeof(BTOasPacket::args));
                 *util_configValues._setValues() = true;
                 break;
             case UPDATESTATUSREQUEST:
+                if (!btNotifyFullPacketLengthOk(length))
+                    break;
                 memcpy(util_statusRequestPacket.args, pkt->args, sizeof(BTOasPacket::args));
                 util_statusRequestPacket._setStatus = true;
                 break;

@@ -11,8 +11,7 @@
 
 LV_FONT_DECLARE(font_mont_30) // title
 LV_FONT_DECLARE(font_mont_20) // values
-LV_FONT_DECLARE(font_mont_18) // Back
-LV_FONT_DECLARE(font_mont_16) // pill names
+LV_FONT_DECLARE(font_mont_20) // Back + pill names (>=20 px; 16-18 px labels are rejected)
 
 ScrManual scrManual;
 
@@ -69,7 +68,8 @@ static void backCb(lv_event_t *e)
 }
 
 // Motion interlock: true only when a FRESH vehicle status says gear != P or speed > 0.5 mph.
-// Stale/missing/CAN-cautioned data returns false: the NoData/CAN-loss fallback keeps Manual usable.
+// Stale/missing data returns false: manual valves are deliberately fail-open on CAN loss
+// (unlike stance/height-hold, which fail closed) so a dead bridge cannot strand the car.
 static bool freshVehicleMoving()
 {
     VehicleStatus vs;
@@ -157,7 +157,7 @@ void ScrManual::init(lv_obj_t *parent)
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, backCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *backLbl = lv_label_create(back);
-    lv_obj_set_style_text_font(backLbl, &font_mont_18, 0);
+    lv_obj_set_style_text_font(backLbl, &font_mont_20, 0);
     lv_obj_set_style_text_color(backLbl, lv_color_hex(M_TEXT), 0);
     lv_label_set_text(backLbl, LV_SYMBOL_LEFT " Back");
     lv_obj_center(backLbl);
@@ -167,7 +167,7 @@ void ScrManual::init(lv_obj_t *parent)
     lv_label_set_text(title, "Manual");
     lv_obj_center(title);
 
-    // Sized for a 3.5 in panel seen inside a car: names 16 px, values 20 px bold, arrows 24 px.
+    // Sized for a 3.5 in panel seen inside a car: names 20 px, values 20 px bold, arrows 24 px.
     const int pw = land_ ? 140 : 92;
     const int px[3] = {land_ ? 16 : 12, land_ ? 170 : 114, land_ ? 324 : 216};
     const int innerW = pw - 2, innerH = ph - 2;
@@ -217,7 +217,7 @@ void ScrManual::init(lv_obj_t *parent)
         lv_obj_t *band = plain(card, 0, bandY, innerW, bandH, M_BAND, M_HAIR, 1, 0);
         lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
         p.nm = lv_label_create(band);
-        lv_obj_set_style_text_font(p.nm, &font_mont_16, 0);
+        lv_obj_set_style_text_font(p.nm, &font_mont_20, 0);
         lv_obj_set_style_text_color(p.nm, lv_color_hex(M_DIM), 0);
         lv_label_set_text(p.nm, kPills[i].name);
         lv_obj_align(p.nm, LV_ALIGN_TOP_MID, 0, land_ ? 3 : 6);

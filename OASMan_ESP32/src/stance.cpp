@@ -36,6 +36,20 @@ bool stanceRequest(uint8_t stance, bool on)
 {
     if (!stanceIdKnown(stance))
         return false;
+    if (!on)
+    {
+        // Off needs no live CAN evidence (works during caution) and no height-hold state: only
+        // the active stance itself, or an already-off state, may be switched off.
+        const uint8_t cur = s_stance.load();
+        if (!stanceOffAllowed(cur, stance))
+            return false;
+        if (cur == stance)
+        {
+            s_stance.store(stanceOffNext(cur, stance));
+            Serial.printf("STANCE: %u off by command\n", (unsigned)stance);
+        }
+        return true; // switching off something already off is fine
+    }
     // Stances are a height-sensor feature: the hold controller is what carries them.
     if (!heightHoldEnabled())
         return false;
@@ -44,15 +58,6 @@ bool stanceRequest(uint8_t stance, bool on)
     if (!liveVehicle(gear, mph))
         return false;
     const uint8_t cur = s_stance.load();
-    if (!on)
-    {
-        if (cur == stance)
-        {
-            s_stance.store(STANCE_NONE);
-            Serial.printf("STANCE: %u off by command\n", (unsigned)stance);
-        }
-        return true; // switching off something already off is fine
-    }
     if (cur != STANCE_NONE)
         return false; // one stance at a time
     if (!stanceCanEngage(stance, gear, mph))

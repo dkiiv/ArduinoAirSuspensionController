@@ -154,6 +154,7 @@ static inline void can_bridge_encode_auth(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], ui
 
 // Classify a REST-characteristic notification / write payload:
 // 0 = not an auth response, 1 = success, 2 = fail, 3 = update-key, -1 = waiting (request echo).
+// Only an exact result value of 3 is update-key; any other unknown value is not an auth response.
 static inline int can_bridge_auth_result(const uint8_t *pkt, size_t len)
 {
     if (len != CAN_BRIDGE_BTOAS_SIZE || can_bridge_get_le16(pkt) != CAN_BRIDGE_CMD_AUTH)
@@ -165,7 +166,9 @@ static inline int can_bridge_auth_result(const uint8_t *pkt, size_t len)
         return 1;
     if (r == 2)
         return 2;
-    return 3;
+    if (r == 3)
+        return 3;
+    return 0;
 }
 
 static inline void can_bridge_encode_report(uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE], const can_bridge_report_t *r)

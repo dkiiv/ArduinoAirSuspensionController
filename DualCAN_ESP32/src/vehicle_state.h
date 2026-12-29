@@ -19,7 +19,8 @@ typedef struct
 
     uint32_t frames[2]; // every standard data frame accepted, per bus
     uint32_t decoded[CP_SIG_COUNT];
-    uint32_t last_frame_ms[2]; // 0 = none yet
+    uint32_t last_frame_ms[2]; // valid only when seen[bus] (0 is a real timestamp)
+    bool seen[2];              // a frame has been accepted on this bus at least once
 
     bool have[CP_SIG_COUNT];
     double value[CP_SIG_COUNT];

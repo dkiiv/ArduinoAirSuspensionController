@@ -316,8 +316,9 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   legacy path).
 - `RF presets`: gated on `isVehicleInUse()` (no RF actuation while OFF). Once a CAN bridge has been
   seen, RF and pressure-mode sensorless also require live CAN parked evidence (awake, valid gear P, valid
-  speed <= 0.2 m/s) instead of the e-brake/vehicle-off heuristic; e-brake engage now needs a continuous
-  2 s LOW run and releases on the first HIGH.
+  speed <= 0.2 m/s) instead of the e-brake/vehicle-off heuristic; e-brake engage needs a continuous 2 s LOW run
+  (20 samples) only outside double-lock mode — in double-lock mode it is 2 samples (200 ms) —
+  and releases on the first HIGH.
 - `task_heightHold` (`tasks.cpp`): calls `heightHoldLoop()` every 200 ms; `s_logic` is mutex-protected
   (`heightHoldSetup()` creates the mutex before tasks start).
 
@@ -325,8 +326,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
 
 - `OASMan_ESP32/test/run_tests.sh` (plain g++, no PlatformIO): **110/110** height-hold checks over 27
   scenarios, **22/22** valve-guard checks, **30/30** `vehicleSignals` checks, **12/12** in-use
-  decision checks, **8/8** profile-index bounds checks, **22/22** vehicle-status block checks,
-  **48/48** stance-rule checks, **25/25** motion-interlock checks and **55/55** web-controller
+  decision checks, **8/8** profile-index bounds checks, **28/28** vehicle-status block checks,
+  **53/53** stance-rule checks, **25/25** motion-interlock checks, **17/17** auth-throttle checks and **55/55** web-controller
   compat checks:
   flat hold; load detection -> fill; load while OFF; leak while OFF; twist parking; twist + plane low;
   preset while driving; preset while parked on twist; stance end/preset-load ignoreTwist sync; driving hold; min-ride floor; above-target venting;
@@ -339,8 +340,8 @@ Valve response guard tunables live in `ESP32_SHARED_LIBS/src/user_defines.h`:
   checks (motion-latch set/clear, sleep clear, disconnect keeps latch, frozen/older/wrapped seq,
   older-seq-within-1s snapshot immunity, sample-age budget, reconnect seq reset, caution rules) via a
   small host Arduino stub; 12/12 in-use decision checks (bridgeless phone, bridge gear/speed, ACC wire,
-  motion latch, awake=0 asleep overriding phone/ACC); 22/22 vehicle-status block checks; 48/48
-  stance-rule checks; 25/25 motion-interlock checks (fresh moving/save/stance/valve-bit gates); 55/55
+  motion latch, awake=0 asleep overriding phone/ACC); 28/28 vehicle-status block checks; 53/53
+  stance-rule checks; 25/25 motion-interlock checks (fresh moving/save/stance/valve-bit gates); 17/17 auth-throttle checks; 55/55
   web-controller compat checks (status/config/preset/auth round-trips, auth-reply secret scrubbing);
   twist reset across OFF→ON and no adoption while creeping 0.2–0.5 m/s; stop-timer and stop-pause
   hysteresis.

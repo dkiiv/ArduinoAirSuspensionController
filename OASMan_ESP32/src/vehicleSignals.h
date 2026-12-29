@@ -50,6 +50,8 @@ bool vehicleSignalsCanCaution();
 // true = a bridge authenticated or reported within the last withinMs (used to keep the manifold
 // from treating a brief link drop as "vehicle off").
 bool vehicleSignalsBridgeSeenRecently(uint32_t withinMs);
+// True once a bridge has ever authenticated or reported (no time bound).
+bool vehicleSignalsBridgeEverSeen();
 // true = the car was last seen moving / not in P and has not since reported a healthy parked state
 // (speed ~0, gear P while awake). Cleared by a fresh valid parked report, or after sustained fresh
 // reports with AWAKE=0 (CAN asleep) for CAN_BRIDGE_MOTION_SLEEP_CLEAR_MS (car shut down/slept); a

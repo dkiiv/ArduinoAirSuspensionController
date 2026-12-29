@@ -143,8 +143,8 @@ bool ChamberValve::isOpen()
     return this->bopen;
 }
 
-void ChamberValve::preMarkSolenoidAsGoingToOpen(Solenoid *reference) {
-    checkAndAddReference(reference); // we don't care about the output here
+bool ChamberValve::preMarkSolenoidAsGoingToOpen(Solenoid *reference) {
+    return checkAndAddReference(reference); // caller must not open if the pre-mark failed
 }
 
 void ChamberValve::releasePreMarkedReference(Solenoid *reference) {

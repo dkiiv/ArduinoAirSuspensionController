@@ -16,6 +16,7 @@ void vehicle_state_on_frame(vehicle_state_t *s, int bus, uint32_t id, const uint
 {
     if (!s || !data || bus < 0 || bus > 1 || dlc > 8 || id > 0x7FFu)
         return;
+    s->seen[bus] = true;
     s->last_frame_ms[bus] = now_ms;
     s->frames[bus]++;
     const car_profile_t *p = s->prof;
@@ -73,11 +74,11 @@ void vehicle_state_build_report(const vehicle_state_t *s, uint32_t now_ms, can_b
     out->seq = now_ms;
     out->uptime_ms = now_ms;
 
-    const bool b0 = s->last_frame_ms[0] != 0 && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_BUS_ALIVE_MS;
-    const bool b1 = s->last_frame_ms[1] != 0 && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_BUS_ALIVE_MS;
+    const bool b0 = s->seen[0] && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_BUS_ALIVE_MS;
+    const bool b1 = s->seen[1] && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_BUS_ALIVE_MS;
     const bool awake =
-        (s->last_frame_ms[0] != 0 && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_AWAKE_MS) ||
-        (s->last_frame_ms[1] != 0 && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_AWAKE_MS);
+        (s->seen[0] && (uint32_t)(now_ms - s->last_frame_ms[0]) <= VS_AWAKE_MS) ||
+        (s->seen[1] && (uint32_t)(now_ms - s->last_frame_ms[1]) <= VS_AWAKE_MS);
     if (b0)
         out->flags |= CAN_REPORT_FLAG_BUS0_ALIVE;
     if (b1)
