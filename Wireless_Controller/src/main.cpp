@@ -287,7 +287,7 @@ void loop()
         wakeScreenFromDim();
     }
 
-    if (dimScreenTime < now && dimmed == false)
+    if ((int32_t)(now - dimScreenTime) > 0 && dimmed == false)
     {
         set_brightness(0.01f);
         dimmed = true;

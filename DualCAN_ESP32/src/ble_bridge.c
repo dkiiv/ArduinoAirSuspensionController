@@ -66,6 +66,12 @@ static uint32_t now_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+// Signed diff: the NimBLE host task can stamp a state later than the loop's t_ms.
+static bool expired(uint32_t t_ms, uint32_t since_ms, int32_t limit)
+{
+    return (int32_t)(t_ms - since_ms) > limit;
+}
+
 static void reset_link(void)
 {
     s.state = BB_IDLE;
@@ -552,7 +558,7 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
     switch (s.state)
     {
     case BB_SCANNING:
-        if ((uint32_t)(t_ms - s.state_since_ms) > 8000) // scan is 6 s; recover if no result/cancel landed
+        if (expired(t_ms, s.state_since_ms, 8000)) // scan is 6 s; recover if no result/cancel landed
         {
             ESP_LOGW(TAG, "scan timeout -> restart");
             ble_gap_disc_cancel();
@@ -560,7 +566,7 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         }
         break;
     case BB_CONNECTING:
-        if ((uint32_t)(t_ms - s.state_since_ms) > 9000)
+        if (expired(t_ms, s.state_since_ms, 9000))
         {
             ESP_LOGW(TAG, "connect timeout");
             ble_gap_conn_cancel();
@@ -568,7 +574,7 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
         }
         break;
     case BB_MTU:
-        if ((uint32_t)(t_ms - s.state_since_ms) > 5000)
+        if (expired(t_ms, s.state_since_ms, 5000))
         {
             ESP_LOGW(TAG, "MTU exchange timeout");
             abort_link(BLE_ERR_REM_USER_CONN_TERM);
@@ -579,21 +585,21 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
     case BB_DISC_CCCD:
     case BB_SUBSCRIBING:
     case BB_AUTH_SENDING:
-        if ((uint32_t)(t_ms - s.state_since_ms) > 5000)
+        if (expired(t_ms, s.state_since_ms, 5000))
         {
             ESP_LOGW(TAG, "GATT setup timeout (state %d)", (int)s.state);
             abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_WAIT_AUTH:
-        if ((uint32_t)(t_ms - s.state_since_ms) > 4500)
+        if (expired(t_ms, s.state_since_ms, 4500))
         {
             ESP_LOGW(TAG, "auth response timeout");
             abort_link(BLE_ERR_REM_USER_CONN_TERM);
         }
         break;
     case BB_READY:
-        if (s.write_busy && (uint32_t)(t_ms - s.write_sent_ms) > 1000)
+        if (s.write_busy && expired(t_ms, s.write_sent_ms, 1000))
         {
             ESP_LOGW(TAG, "CANREPORT write callback timeout -> reconnect");
             s.write_busy = false;
@@ -611,14 +617,13 @@ void ble_bridge_tick(uint32_t t_ms, const can_bridge_report_t *report)
     {
         uint8_t pkt[CAN_BRIDGE_BTOAS_SIZE];
         can_bridge_encode_report(pkt, report);
+        // Arm before the write so a fast write_cb cannot be overwritten by this task.
+        s.write_busy = true;
+        s.write_sent_ms = t_ms;
         int rc = ble_gattc_write_flat(s.conn_handle, s.rest_val_handle, pkt, sizeof(pkt), write_cb, NULL);
-        if (rc == 0)
+        if (rc != 0)
         {
-            s.write_busy = true;
-            s.write_sent_ms = t_ms;
-        }
-        else
-        {
+            s.write_busy = false;
             ESP_LOGW(TAG, "CANREPORT write rc=%d -> reconnect", rc);
             ble_gap_terminate(s.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }

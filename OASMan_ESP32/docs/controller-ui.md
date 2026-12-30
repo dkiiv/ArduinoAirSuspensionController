@@ -21,11 +21,14 @@ only when the car has something to offer, and its colour says what kind:
 
 While a stance is on the button inverts (dark sign, coloured border) and reads **End stance** /
 **Lower axle** / **Air up**. Tapping it turns the stance off. Red = Air out, yellow = a temporary stance.
+Mode transitions have hysteresis: Highway starts above 45 mph and ends at 42 mph or below; around a
+standstill, Moving starts at 0.5 mph or above and Stopped resumes at 0.2 mph or below (0.5/0.2 mph).
 
 The scale between the keys and the button shows where the car is: a line with four detents,
-**Air out (-1), Low (0), Medium (1), High (2)**. Two needles show the measured front and rear
+**Air out (-1), Low (0), Medium (1), High (2)**. The two needles show the measured front and rear
 heights (commanded preset plus spot twist); they read as one line when the car is level and split in
-a stance. Cyan ticks show each end's target. A green riser joins the needles, amber when they split.
+a stance. The ticks show each end's target height (blue accent marks). A green riser joins the
+needles, amber when they split.
 
 **Tools (icons only, no words):** the tool area is reserved in every mode and the action area splits
 75 % / 12.5 % / 12.5 %. **Settings** is always available, including while offline or when CAN data is
@@ -42,9 +45,10 @@ stacked beside it (8 px gap).
   the upstream manual-control screen
   full screen, with a Back button top-left: the six hold-to-move pills (front driver, front axle,
   front passenger / rear driver, rear axle, rear passenger) that drive the valves directly through the
-  valve-control characteristic, exactly as the old Home tab did. Like upstream it works whenever the
-  screen is connected; it is offered from the drive screen except while fresh data says the car is
-  moving.
+  valve-control characteristic, exactly as the old Home tab did. It works whenever the screen is
+  powered, offline included; it is offered from the drive screen except while fresh data says the car
+  is moving. In portrait the two axle pills are labelled **Front** and **Rear** (the landscape names
+  are Front axle / Rear axle).
 - **Settings** opens the legacy Settings screen full-screen with a Back button top-left.
 - **Saving a preset:** press and HOLD (about 0.4 s) a height key (High, Medium or Low) while in Park.
   The current sensor heights are saved to that preset (`SAVECURRENTPRESSURESTOPROFILE`) and the screen
@@ -90,10 +94,9 @@ Styled after Tesla's native settings screen and guided by Apple's Human Interfac
   needle letters, messages, pill names and values — Drive/Manual labels are >=20 px). Two subset
   Montserrat fonts in `Wireless_Controller/src/ui/fonts/` replace the earlier B612 fonts; the
   24 px tool icons and Manual arrows use LVGL's built-in Montserrat 24.
-- **Motion:** only purposeful feedback - needles and target ticks ease to their new position (100 ms
-  linear), colours cross-fade 120 ms, overlays fade in 140 ms. The demo honours
-  `prefers-reduced-motion`; the firmware sets positions directly.
-- **Touch:** primary keys are about 31 x 15 mm (portrait 45 x 23 mm); the tool buttons are
+- **Motion:** none - needle/tick positions, colours and overlays update directly each frame; no
+  easing or `prefers-reduced-motion` handling is implemented.
+- **Touch:** primary keys are about 31 x 15 mm (portrait 32.6 x 16.6 mm); the tool buttons are
   secondary and sized to the 25 % area budget (13 x 12 mm landscape group).
 - **Manual screen:** rebuilt to match the drive screen (`ui_scrManual.*`): own Back pill, centred title,
   six dark pill cards with up/down chevrons and a centre band showing the corner/axle name and live
@@ -140,6 +143,18 @@ hold then drops to its fill-only caution behaviour, so nothing vents on untruste
 - **Not connected / no speed data**: the screen shows "Not connected" (heights disabled) or
   "No speed data" (no action button, heights still usable). Rejecting stale data can only remove the
   action button, never add one; Settings stays available and Manual stays fail-open.
+
+- **Bluetooth passkey change:** Settings → Config → Bluetooth Passkey (6 digits) accepts values
+  from 1 to 999999 (the stored value is an integer, so leading zeros are not significant). While
+  connected, the controller does not save the new key immediately: it sets the auth result to
+  WAITING, queues an `AUTHPACKET` WAITING auth with the current passkey so the manifold records
+  fresh proof, then writes `AUTHPACKET` UPDATEKEY with the new key directly and waits for the write
+  to succeed. Only then is the new key saved and a success dialog shown; a failed re-auth or write
+  shows "Passkey not changed" and keeps the old key. The manifold accepts UPDATEKEY within 10 s of
+  the successful WAITING auth on the same connection and sends no reply to UPDATEKEY; a pending
+  change is cleared on disconnect. While disconnected (or to correct a mismatch with the manifold)
+  the key is saved locally at once and the auth blacklist is cleared; it takes effect on the next
+  connection.
 
 ## Build
 

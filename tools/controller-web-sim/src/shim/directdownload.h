@@ -25,6 +25,7 @@ enum
     WIFI_STA = 1
 };
 
+#define WIFI_SCAN_FAILED (-2) // same value as the Arduino core
 struct WiFiClass
 {
     void mode(int) {}

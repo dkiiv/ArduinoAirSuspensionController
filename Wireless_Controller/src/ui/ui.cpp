@@ -91,6 +91,7 @@ static void uiEnsureScreens()
 void uiOpenSettings()
 {
     if (!settingsScreen) return;
+    closeValves(); // never leave a held solenoid open while Settings is active
     lv_screen_load(settingsScreen);
     currentScreen = SCREEN_SETTINGS;
     currentScr = &scrSettings;

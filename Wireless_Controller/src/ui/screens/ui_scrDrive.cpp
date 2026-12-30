@@ -472,6 +472,7 @@ void ScrDrive::loop()
     mix((uint32_t)lroundf(hold_ * 100.0f));
     mix(chosen_);
     mix(linked_ ? 1u : 0u);
+    mix(movingLock_ ? 1u : 0u);
     mix(ready_ ? 1u : 0u);
     if (ready_)
     {

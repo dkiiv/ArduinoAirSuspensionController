@@ -115,7 +115,7 @@ export FORCE="${FORCE:-0}"
 xargs -P "$JOBS" -n 2 bash -c 'compile_one "$1" "$0"' < "$BUILD/sources.txt"
 
 # --- link ------------------------------------------------------------------
-EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf,_sim_release_valves,_sim_get_passkey,_sim_set_landscape,_sim_landscape"
+EXPORTS="_sim_init,_sim_tick,_sim_touch,_sim_set_linked,_sim_set_can,_sim_set_gear,_sim_set_speed,_sim_set_preset,_sim_fb_ptr,_sim_frame_gen,_sim_settings_count,_sim_toast_text,_sim_toast_ms,_sim_state_json,_sim_set_mode,_sim_set_ble_connected,_sim_ble_rx,_sim_ble_rx_buf,_sim_release_valves,_sim_get_passkey,_sim_set_passkey,_sim_request_passkey_change,_sim_passkey_update_result,_sim_open_settings,_sim_set_landscape,_sim_landscape"
 echo "linking dist/sim.js"
 em++ -Oz -flto "$OBJ"/*.o -o "$DIST/sim.js" \
   -sMODULARIZE=1 -sEXPORT_NAME=createSim -sSINGLE_FILE=1 -sENVIRONMENT=web \

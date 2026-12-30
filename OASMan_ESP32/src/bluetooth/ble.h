@@ -43,5 +43,6 @@
 void ble_setup();
 void ble_loop();
 int getBLEConnectedClientCount();
+bool freshVehicleMoving();
 
 #endif

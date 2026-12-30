@@ -952,7 +952,8 @@ void Wheel::goalRoutine() {
                     lastMoveValue = v;
                     lastMoveMs = millis();
                 }
-                else if ((guard.progress(lastMoveValue) >= (float)HEIGHT_SENSOR_FAULT_CLEAR_DELTA ||
+                else if ((dir == FLOW_DOWN ||
+                          guard.progress(lastMoveValue) >= (float)HEIGHT_SENSOR_FAULT_CLEAR_DELTA ||
                           guard.elapsedMs((uint32_t)millis()) >= HEIGHT_VALVE_GUARD_LIFT_MS) &&
                          millis() - lastMoveMs >= (uint32_t)HEIGHT_VALVE_GUARD_MS)
                 {

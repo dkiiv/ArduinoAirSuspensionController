@@ -10,6 +10,7 @@
 #include "ble.h"
 #include "ble_notify_guards.h"
 #include "components/profile_index.h"
+#include <atomic>
 
 #define SERVICE_UUID "679425c8-d3b4-4491-9eb2-3e3d15b625f0"
 #define STATUS_CHARACTERISTIC_UUID "66fda100-8972-4ec7-971c-3fd30b3072ac"
@@ -23,24 +24,34 @@ BLEUUID charUUID_Rest(REST_CHARACTERISTIC_UUID);
 BLEUUID charUUID_ValveControl(VALVECONTROL_CHARACTERISTIC_UUID);
 
 static bool connected = false;
+static bool offlineNoticeShown = false;
 static bool allowScan = true; // default to true so it initiates a scan on start
 static unsigned long timeoutMS = 0;
 static bool hasReceivedStatus = false;
 NimBLEClient *pClient = nullptr;
 
+// Filled on the BLE task when a connection succeeds; the UI task only reads this buffer.
+static char bleMacAddress[18] = "";
+
+static void cacheBleMac(const NimBLEAddress &address)
+{
+    const std::string mac = address.toString();
+    if (mac.size() == 17)
+    {
+        memcpy(bleMacAddress, mac.c_str(), 17);
+        bleMacAddress[17] = '\0';
+    }
+    else
+    {
+        snprintf(bleMacAddress, sizeof(bleMacAddress), "Invalid MAC");
+    }
+}
+
 const char *ble_getMAC()
 {
-    if (pClient == nullptr || !pClient->isConnected())
-    {
+    if (!connected || bleMacAddress[0] == '\0')
         return "Not connected";
-    }
-    const char *mac = pClient->getConnInfo().getAddress().toString().c_str();
-    if (strlen(mac) < 17)
-    {
-        // if the address is not 17 characters long, it is probably not a valid address
-        mac = "Invalid MAC";
-    }
-    return mac;
+    return bleMacAddress;
 }
 
 bool isConnectedToManifold()
@@ -105,7 +116,23 @@ void waitUntilServiceIsReady(BLEClient *pClient, BLEUUID serviceUUID, BLERemoteS
     }
 }
 
-AuthResult authenticationResult = AUTHRESULT_WAITING;
+std::atomic<AuthResult> authenticationResult{AUTHRESULT_WAITING};
+// Non-zero = new passkey waiting for the manifold to confirm the re-auth + UPDATEKEY.
+static std::atomic<uint32_t> pendingPasskeyChange{0};
+static std::atomic<uint32_t> pendingPasskeySetAt{0};
+
+void requestPasskeyChange(uint32_t newPasskey)
+{
+    if (newPasskey < 1 || newPasskey > 999999 || pendingPasskeyChange != 0)
+        return; // one change at a time: a second re-auth would carry the already replaced key
+    // Set WAITING before publishing pending so the BLE task cannot read the new pending value
+    // together with the previous SUCCESS and send UPDATEKEY without fresh proof.
+    authenticationResult = AuthResult::AUTHRESULT_WAITING;
+    AuthPacket pkt(getblePasskey(), AuthResult::AUTHRESULT_WAITING);
+    sendRestPacket(&pkt);
+    pendingPasskeySetAt = millis();
+    pendingPasskeyChange = newPasskey;
+}
 
 std::stack<const NimBLEAdvertisedDevice *> oasmanClientsFound;
 std::vector<ble_addr_t> authblacklist;
@@ -126,7 +153,12 @@ void deletePClientIfExist()
 bool doDisconnect = false;
 void disconnect(bool showDialogOnDisconnect)
 {
+    const bool wasConnected = connected;
     connected = false;
+    if (wasConnected)
+        offlineNoticeShown = false; // a new offline period may announce once again
+    pendingPasskeyChange = 0;
+    bleMacAddress[0] = '\0';
 
     // cheeky call to tell it to restart scanning again i guess?
     allowScan = true;
@@ -220,7 +252,7 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             timeoutMS = millis() + 5000;
             log_i("Auth packet received");
             authenticationResult = ((AuthPacket *)pkt)->getBleAuthResult();
-            log_i("Auth result: %i", authenticationResult);
+            log_i("Auth result: %i", (int)authenticationResult);
             authedBleAddr = (ble_addr_t *)pBLERemoteCharacteristic->getClient()->getPeerAddress().getBase();
             log_i("Authed address: %X:%X:%X:%X:%X:%X", authedBleAddr->val[5], authedBleAddr->val[4], authedBleAddr->val[3], authedBleAddr->val[2], authedBleAddr->val[1], authedBleAddr->val[0]);
         }
@@ -439,6 +471,7 @@ bool connectToServer(const BLEAdvertisedDevice *myDevice)
     {
         if (authenticationResult == AuthResult::AUTHRESULT_SUCCESS)
         {
+            cacheBleMac(myDevice->getAddress());
             log_i("Auth success!");
             return true;
         }
@@ -450,7 +483,7 @@ bool connectToServer(const BLEAdvertisedDevice *myDevice)
             connectionErrorInfoString = "Invalid passkey!";
             return false;
         }
-        if (millis() > authEnd)
+        if ((int32_t)(millis() - authEnd) > 0)
         {
             log_i("Auth timed out");
             // pClient->disconnect();
@@ -606,20 +639,50 @@ void ble_loop()
     if (connected)
     {
 
+        // A passkey change: wait for the re-auth (WAITING) reply, then send UPDATEKEY once.
+        const uint32_t pendingKey = pendingPasskeyChange.load();
+        if (pendingKey != 0)
+        {
+            if (authenticationResult == AuthResult::AUTHRESULT_SUCCESS)
+            {
+                pendingPasskeyChange = 0;
+                AuthPacket keyPkt(pendingKey, AuthResult::AUTHRESULT_UPDATEKEY);
+                if (pRemoteChar_Rest->writeValue(keyPkt.tx(), BTOAS_PACKET_SIZE, true))
+                {
+                    setblePasskey(pendingKey);
+                    showDialog("Passkey changed", lv_color_hex(0x22bb33));
+                }
+                else
+                {
+                    showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+                }
+            }
+            else if (authenticationResult == AuthResult::AUTHRESULT_FAIL ||
+                     (uint32_t)(millis() - pendingPasskeySetAt.load()) > 3000u)
+            {
+                pendingPasskeyChange = 0;
+                // A failed re-auth costs the manifold's privileges (status stops); restoring SUCCESS
+                // lets the 5 s status timeout disconnect and reconnect with the old key.
+                authenticationResult = AuthResult::AUTHRESULT_SUCCESS;
+                showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+            }
+        }
+
         BTOasPacket packet;
         bool hasPacketToSend = getBTRestPacketToSend(&packet);
         bool success = true;
         if (hasPacketToSend)
         {
 #ifndef OFFICIAL_RELEASE
-            packet.dump(); // serial dump of the full packet; dev-only, blocks the BLE task on UART
+            if (packet.cmd != BTOasIdentifier::AUTHPACKET && packet.cmd != BTOasIdentifier::STARTWEB)
+                packet.dump(); // serial dump of the full packet; dev-only, blocks the BLE task on UART
 #endif
             success = pRemoteChar_Rest->writeValue(packet.tx(), BTOAS_PACKET_SIZE, true);
             log_i("Sent rest packet!");
             if (!success)
             {
-                // Keep the packet queued so the change is retried next loop.
-                sendRestPacket(&packet);
+                // Retry from the front so packet order is preserved.
+                requeueRestPacketFront(&packet);
             }
         }
 
@@ -642,7 +705,7 @@ void ble_loop()
         }
 
         // check for connection issue
-        if (hasReceivedStatus && timeoutMS < millis())
+        if (hasReceivedStatus && (int32_t)(millis() - timeoutMS) > 0)
         {
             disconnect();
             showDialog("BLE Connection Timed Out!", lv_color_hex(0xFF0000), 30000);
@@ -672,6 +735,7 @@ void ble_loop()
             Serial.printf("Connected to server?? %i", connected);
             if (connected)
             {
+                offlineNoticeShown = false;
                 NimBLEDevice::getScan()->stop();
                 clearOasmanClientsFound();
                 showDialog("Connected to manifold", lv_color_hex(0x22bb33));
@@ -689,13 +753,17 @@ void ble_loop()
 
         if (scanCallbacks.anyFound == false)
         {
-            if (scanError)
+            if (!offlineNoticeShown)
             {
-                showDialog("Scan error please reboot controller", lv_color_hex(0xFF0000), 3000);
-            }
-            else
-            {
-                showDialog("No manifold found!", lv_color_hex(0xFF0000), 30000);
+                offlineNoticeShown = true;
+                if (scanError)
+                {
+                    showDialog("Scan error please reboot controller", lv_color_hex(0xFF0000), 3000);
+                }
+                else
+                {
+                    showDialog("No manifold found!", lv_color_hex(0xFF0000), 30000);
+                }
             }
         } else {
             // error was somewhere in the connect function, since it found a device but it errored out. Show the connection error

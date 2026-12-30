@@ -10,3 +10,4 @@
 bool isConnectedToManifold();
 bool getVehicleStatus(VehicleStatus &out);
 const char *ble_getMAC();
+void requestPasskeyChange(uint32_t newPasskey);

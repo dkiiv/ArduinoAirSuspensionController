@@ -38,20 +38,38 @@ compiles/links with `-Oz -flto`, inlines `src/sim_canvas.js` and the single-file
   - `f573f13f-b38e-415e-b8f0-59a6a19a4e02` — REST (auth/config/preset/status text, 104 bytes)
   - `e225a15a-e816-4e9d-99b7-c384f91f273b` — valve write (4-byte LE bitset)
 - Writes the passkey auth packet (cmd 22, `args[0..3]` = passkey LE, `args[4..7]` = WAITING) using
-  the input pre-filled `202778` (this branch's `BLE_PASSKEY`; editable, 4-8 digits validated,
-  remembered in `localStorage` as `oasman_passkey`). Changing "Bluetooth Passkey" in the LVGL
-  Settings screen updates the page input + localStorage via `OAS_BLE_PASSKEY_CHANGED`. A failure
-  shows a persistent "Incorrect passkey" notice; edit and press Authenticate again. Auth waits
-  at most 6 s (same as the upstream firmware) before showing a timeout with retry/disconnect.
-- Writes have a 3 s timeout; REST writes (104 bytes) use one serialised queue and valve bitsets
-  use a separate immediate queue so a release is never stuck behind a hung REST write. Short
-  REST notifications (<104 bytes for cmd 18/21/22) are ignored, not zero-padded. Tab hide /
-  window blur / pagehide cancel the touch and close valves (`sim_release_valves()`); pagehide
-  also best-effort disconnects.
+  the input pre-filled `202778` (this branch's `BLE_PASSKEY`; editable, 1-8 digits validated,
+  remembered in `localStorage` as `oasman_passkey`). The page sends its passkey to the WASM via
+  `sim_set_passkey` so a later passkey-change re-auth uses the same key. Changing "Bluetooth
+  Passkey" in the LVGL Settings screen calls `requestPasskeyChange()`: WAITING with the current
+  key, then UPDATEKEY with the new key only after a SUCCESS reply (FAIL keeps the old key and
+  shows "Passkey not changed"). In live mode the harness sends UPDATEKEY without committing;
+  the page commits it only when the UPDATEKEY write succeeds (`sim_passkey_update_result` ->
+  `setblePasskey`, which updates the page input + localStorage via `OAS_BLE_PASSKEY_CHANGED`)
+  and shows "Passkey changed"; a rejected/timed-out UPDATEKEY write or a disconnect shows
+  "Passkey not changed" and keeps the old key. A pending change with no auth reply within 3 s
+  is dropped, and a second request while one is pending is ignored (same rules as `ble_loop`).
+  A failure shows a persistent "Incorrect passkey" notice; edit and
+  press Authenticate again. Auth waits at most 6 s (the controller firmware uses 5 s) before
+  showing a timeout with retry/disconnect.
+- REST writes (104 bytes) use one serialised queue with a 3 s timeout; a timeout or failure from
+  an old connection is ignored (guarded by the connection generation). REST does not start the
+  next write while a valve write is in flight or unacknowledged (it yields to the valve pump and
+  the wait ends when the connection changes, so a lost link cannot deadlock it). Valve bitsets
+  use a latest-value pump with a 1 s write timeout and one write in flight: a settle re-sends the
+  latest bitset when it differs from the acknowledged one, a rejection retries the current
+  bitset every 100 ms, and if the desired bitset is still unacknowledged 1 s after the first
+  unacknowledged attempt the page disconnects (the manifold closes the valves on disconnect). A
+  new press or release does not restart that 1 s clock, and a write that times out disconnects
+  at once. The write starts synchronously so a `pagehide` release is issued
+  before the disconnect. Short REST notifications (<104 bytes for cmd 18/21/22) are ignored,
+  not zero-padded. Tab hide / window blur / pagehide cancel the touch and close valves
+  (`sim_release_valves()`); pagehide also best-effort disconnects.
 - On auth success (cmd 22 reply args[4..7]=1) it requests config (cmd 21, `setValues=0`), preset
   reports 0..4 (cmd 18) and status text (cmd 36).
-- Incoming notifications are decoded in the WASM (`sim_ble_rx`) exactly like the firmware's
-  `Wireless_Controller/src/bt/ble.cpp`:
+- Incoming notifications are decoded in the WASM (`sim_ble_rx`) with the same field decoding
+  and a fixed-size length policy for cmd 18/21/22 (the firmware has its own per-command length
+  guards and accepts some shorter replies):
   - REST cmd 18 → `profilePressures[idx]`; cmd 21 → `util_configValues` (`_setValues=true` for
     the Settings loop); cmd 36 → `util_statusRequestPacket`; cmd 22 → auth result.
   - Status cmd 1 → `currentPressures[0..4]`, `statusBittset`, `AIPercentage` and
@@ -71,7 +89,8 @@ The real `ui_scrSettings.cpp` (+ colorpicker, `option.cpp`, `radioOption.cpp`) i
 the WASM. The Drive gear opens it; its Back pill returns to Drive. Back and the section dropdown
 share one top row (Back = left third, dropdown = right two thirds), using the same
 `settingsTopRowGeometry()` numbers in `ui.cpp` (firmware), `harness.cpp` (WASM) and
-`ui_scrSettings.cpp`, in landscape and portrait. Sections: Status, Game Controller, Basic
+`ui_scrSettings.cpp`, in landscape and portrait. Opening Settings calls `closeValves()` (same
+as `ui.cpp`), closing any held manual solenoid. Sections: Status, Game Controller, Basic
 settings (maintain height / rise on start / safety mode / key fob / AI data), Levelling Mode,
 Auxillary Output, Units, Screen Settings (dim, preset buttons, theme presets and custom color
 picker), Config (bag max, passkey, shutoff, compressor on/off PSI, sensor rating, bag stretch,
@@ -83,16 +102,22 @@ crank offset, RF buttons), Wifi / Update.
   (e.g. sensor-mode change, reboot) are the firmware code.
 - **Fake manifold in `dist/index.html`**: answers auth (cmd 22), config read/save (cmd 21),
   preset reports (cmd 18), status text (cmd 36), compressor/aux control, stances, air-up/save;
-  editing a switch in Settings updates the fake config and round-trips through cmd 21.
+  editing a switch in Settings updates the fake config and round-trips through cmd 21. Stances
+  need height-sensor mode and maintain-pressure on and safety mode off, like `heightHoldEnabled()`
+  (the default fake config sets the first two); UPDATEKEY is accepted only within 10 s of a
+  successful WAITING auth, like the manifold.
 - **Emulated/stubbed hardware-only bits** (no ESP32 in the browser): Wi-Fi scan returns no
   networks ("No networks found!") and Wi-Fi/OTA update only sends `STARTWEB`; Reboot/Turn Off
   send cmd 12/25 and show the firmware toast; screen dim/brightness/orientation are stored
   preferences only (the canvas stays 480×320 landscape); battery voltage is a fixed stub; custom
   car USB upload/clear are no-ops; auto-rotate/wake-on-movement are hidden (no IMU); controller
   preferences (units, passkey, theme colours, preset count) are in-memory statics, not persisted
-  to NVS. The Bluetooth Passkey field sends `AUTHPACKET` with `UPDATEKEY` (cmd 22) as the
-  firmware does; in the live page it also updates the browser's passkey input + localStorage
-  (`OAS_BLE_PASSKEY_CHANGED`), while the test emulator has no connect input to sync.
+  to NVS. The Bluetooth Passkey field calls `requestPasskeyChange()`: `AUTHPACKET` WAITING with
+  the current key, then UPDATEKEY (cmd 22) with the new key only after a SUCCESS reply (FAIL
+  shows "Passkey not changed" and keeps the old key); the fake manifold commits at once with the
+  same dialogs, while in the live page the commit only happens after the UPDATEKEY write
+  succeeds and also updates the browser's passkey input + localStorage
+  (`OAS_BLE_PASSKEY_CHANGED`); the test emulator has no connect input to sync.
 - The toast is HTML (LVGL has no toast); `SIM.advance(ms)` pumps simulated time. Text fields use
   LVGL's on-screen keyboard; sliders use the real slider event handler.
 
@@ -103,7 +128,8 @@ crank offset, RF buttons), Wifi / Update.
 lastSave, valves, preset pressures, config values and status text. `SIM.touch(x,y,pressed)` /
 `SIM.press` / `SIM.release` / `SIM.advance(ms)` drive the canvas and simulated clock.
 The WASM exports `sim_init`, `sim_tick`, `sim_touch`, `sim_set_mode(live)`,
-`sim_set_ble_connected`, `sim_ble_rx_buf`, `sim_ble_rx(kind, ptr, len)` (kind 0 REST, 1 status)
+`sim_set_ble_connected`, `sim_ble_rx_buf`, `sim_ble_rx(kind, ptr, len)` (kind 0 REST, 1 status),
+`sim_set_passkey`, `sim_request_passkey_change`, `sim_passkey_update_result`, `sim_open_settings`
 plus the fake-car setters (`sim_set_linked`, `sim_set_can`, `sim_set_gear`, `sim_set_speed`,
 `sim_set_preset`) used only by the test emulator. The live shell implements
 `window.OAS_BLE_SEND(kind, bytes)` (kind 0 REST packet, kind 1 valve bitset).

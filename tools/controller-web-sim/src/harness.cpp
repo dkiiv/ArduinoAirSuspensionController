@@ -34,6 +34,9 @@
 #include "waveshare/waveshare.h"
 #include "waveshare/board_driver_util.h"
 #include "stance_logic.h" // real manifold rules: stanceCanEngage / stanceMustEnd / stanceLevelToHeight
+#include "MotionInterlock.h" // same fresh-CAN motion condition as the controller UI
+
+void requestPasskeyChange(uint32_t newPasskey); // also declared in Wireless_Controller/src/bt/ble.h
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -101,8 +104,22 @@ static int g_lastAirup = -1, g_lastSave = -1; // last profile index the UI asked
 static uint32_t g_airups = 0, g_saves = 0;
 static bool g_compressorOn = false;
 static uint32_t g_fakePasskey = BLE_PASSKEY;
+static uint32_t g_pendingPasskey = 0;
+static uint32_t g_pendingPasskeySetAt = 0;
+static uint32_t g_lastWaitingAuthAt = 0;
+static bool g_hasWaitingAuth = false;
+static const uint32_t kFakeConfigFlagsDefault = (1u << CONFIG_MAINTAIN_PRESSURE) | (1u << CONFIG_HEIGHT_SENSOR_MODE);
 static ConfigValuesPacket g_fakeConfig(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
-    (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
+    kFakeConfigFlagsDefault, {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
+
+// Same gate as the manifold's heightHoldEnabled().
+static bool fakeHeightHoldEnabled()
+{
+    const uint32_t flags = *g_fakeConfig._configFlagsBits();
+    return (flags & (1u << CONFIG_HEIGHT_SENSOR_MODE)) &&
+           (flags & (1u << CONFIG_MAINTAIN_PRESSURE)) &&
+           !(flags & (1u << CONFIG_SAFETY_MODE));
+}
 
 static void carInit()
 {
@@ -132,8 +149,12 @@ static void carInit()
     car::valves = 0;
     g_compressorOn = false;
     g_fakePasskey = BLE_PASSKEY;
+    g_pendingPasskey = 0;
+    g_pendingPasskeySetAt = 0;
+    g_lastWaitingAuthAt = 0;
+    g_hasWaitingAuth = false;
     g_fakeConfig = ConfigValuesPacket(false, 200, 0, 100, 150, 200, 0, 0, 0, 0, 0, 0, 0,
-        (1u << CONFIG_HEIGHT_SENSOR_MODE), {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
+        kFakeConfigFlagsDefault, {AUX_MODE_NONE, AUX_MODE_TIME_DECISECONDS, 1, 0});
 }
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -198,12 +219,12 @@ static void carStep(float dtMs)
     // A stance ends by itself where it stops making sense (stance.cpp stanceLoop / stanceMustEnd).
     if (car::stance != STANCE_NONE)
     {
-        if (!liveCan)
-            car::stance = STANCE_NONE; // lost CAN evidence: side of caution
+        if (!liveCan || !fakeHeightHoldEnabled())
+            car::stance = STANCE_NONE; // lost CAN or height hold disabled: side of caution
         else if (stanceMustEnd(car::stance, car::gear, car::mph))
             car::stance = STANCE_NONE;
     }
-    if (car::gear != STANCE_GEAR_P)
+    if (liveCan && (car::gear != MOTION_GEAR_P || car::mph > MOTION_MOVE_MPH))
     {
         for (int i = 0; i < 4; i++)
             car::trim[i] = 0.0f; // manual trims belong to the parked car
@@ -262,7 +283,26 @@ static void handleRestRx(const uint8_t *data, int len)
 
     if (pkt.cmd == AUTHPACKET)
     {
-        g_authResult = ((AuthPacket *)&pkt)->getBleAuthResult();
+        const AuthResult result = ((AuthPacket *)&pkt)->getBleAuthResult();
+        g_authResult = result;
+        if (g_pendingPasskey != 0 && result == AUTHRESULT_SUCCESS)
+        {
+            const uint32_t newKey = g_pendingPasskey;
+            g_pendingPasskey = 0;
+            AuthPacket update(newKey, AUTHRESULT_UPDATEKEY);
+            sendRestPacket(&update);
+            if (!g_live)
+            {
+                setblePasskey(newKey);
+                showDialog("Passkey changed", lv_color_hex(0x22bb33));
+            }
+        }
+        else if (g_pendingPasskey != 0 && result == AUTHRESULT_FAIL)
+        {
+            g_pendingPasskey = 0;
+            g_authResult = AUTHRESULT_SUCCESS; // keep the session on the old key
+            showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+        }
     }
     if (g_authResult != AUTHRESULT_SUCCESS)
         return;
@@ -369,13 +409,20 @@ static void fakeManifoldHandle(BTOasPacket *packet)
         AuthPacket *ap = (AuthPacket *)packet;
         if (ap->getBleAuthResult() == AUTHRESULT_WAITING)
         {
-            AuthPacket reply(ap->getBlePasskey(),
-                ap->getBlePasskey() == g_fakePasskey ? AUTHRESULT_SUCCESS : AUTHRESULT_FAIL);
+            const bool ok = ap->getBlePasskey() == g_fakePasskey;
+            if (ok)
+            {
+                g_lastWaitingAuthAt = s_now_ms;
+                g_hasWaitingAuth = true;
+            }
+            AuthPacket reply(ap->getBlePasskey(), ok ? AUTHRESULT_SUCCESS : AUTHRESULT_FAIL);
             handleRestRx(reply.tx(), BTOAS_PACKET_SIZE);
         }
         else if (ap->getBleAuthResult() == AUTHRESULT_UPDATEKEY)
         {
-            if (ap->getBlePasskey() != g_fakePasskey)
+            // Same rule as the manifold: only within 10 s of a successful WAITING auth.
+            if (g_hasWaitingAuth && (uint32_t)(s_now_ms - g_lastWaitingAuthAt) <= 10000u &&
+                ap->getBlePasskey() != g_fakePasskey)
                 g_fakePasskey = ap->getBlePasskey();
         }
         break;
@@ -436,6 +483,8 @@ static void fakeManifoldHandle(BTOasPacket *packet)
                 car::stance = STANCE_NONE;
             break;
         }
+        if (!fakeHeightHoldEnabled())
+            break; // heightHoldEnabled(): height sensor + maintain pressure, safety off
         if (!car::can)
             break; // no fresh speed/gear evidence
         if (car::stance != STANCE_NONE)
@@ -555,6 +604,25 @@ void setblePasskey(uint32_t v)
         return;
     g_blePasskey = v;
     em_ble_passkey_changed(v); // keep live.html passkey field + localStorage in sync
+}
+void requestPasskeyChange(uint32_t newPasskey)
+{
+    if (newPasskey < 1 || newPasskey > 999999 || g_pendingPasskey != 0)
+        return; // one change at a time: a second re-auth would carry the already replaced key
+    g_pendingPasskey = newPasskey;
+    g_pendingPasskeySetAt = s_now_ms;
+    AuthPacket pkt(getblePasskey(), AUTHRESULT_WAITING);
+    sendRestPacket(&pkt);
+}
+// Same 3 s limit as ble_loop: a re-auth that never answers leaves the old key in place.
+static void passkeyPendingTimeout()
+{
+    if (g_pendingPasskey != 0 && (uint32_t)(s_now_ms - g_pendingPasskeySetAt) > 3000u)
+    {
+        g_pendingPasskey = 0;
+        g_authResult = AUTHRESULT_SUCCESS;
+        showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+    }
 }
 uint32_t getscreenDimTimeM() { return g_screenDimTimeM; }
 void setscreenDimTimeM(uint32_t v) { g_screenDimTimeM = v; }
@@ -1108,6 +1176,7 @@ void uiOpenSettings()
     if (!settingsScreen)
         return;
     g_settingsClicks++;
+    closeValves(); // never leave a held solenoid open while Settings is active (same as ui.cpp)
     lv_screen_load(settingsScreen);
     currentScreen = SCREEN_SETTINGS;
     currentScr = &scrSettings;
@@ -1199,7 +1268,7 @@ SIM_EXPORT void sim_init()
                                               false, LV_FONT_DEFAULT);
     lv_display_set_theme(disp, theme);
 
-    *util_configValues._configFlagsBits() = 1u << CONFIG_HEIGHT_SENSOR_MODE;
+    *util_configValues._configFlagsBits() = kFakeConfigFlagsDefault;
     *util_configValues._setValues() = false;
 
     g_live = false;
@@ -1229,6 +1298,9 @@ SIM_EXPORT void sim_set_mode(int live)
     g_authResult = wantLive ? AUTHRESULT_WAITING : AUTHRESULT_SUCCESS;
     g_valveBits = 0;
     car::valves = 0;
+    g_pendingPasskey = 0;
+    g_pendingPasskeySetAt = 0;
+    g_hasWaitingAuth = false;
     g_vs = VehicleStatus();
     g_vsValid = false;
     memset(profilePressures, 0, sizeof(profilePressures));
@@ -1255,6 +1327,9 @@ SIM_EXPORT void sim_set_ble_connected(int connected)
         g_vsValid = false;
         g_valveBits = 0;
         g_authResult = AUTHRESULT_WAITING;
+        g_pendingPasskey = 0;
+        g_pendingPasskeySetAt = 0;
+        g_hasWaitingAuth = false;
     }
 }
 
@@ -1281,6 +1356,7 @@ SIM_EXPORT void sim_tick(int dtMs)
     if (dtMs > 100)
         dtMs = 100;
     s_now_ms += (uint32_t)dtMs;
+    passkeyPendingTimeout();
     if (!g_live)
     {
         carStep((float)dtMs);
@@ -1329,6 +1405,22 @@ SIM_EXPORT void sim_release_valves()
     closeValves();
 }
 SIM_EXPORT uint32_t sim_get_passkey() { return g_blePasskey; }
+SIM_EXPORT void sim_set_passkey(uint32_t passkey) { g_blePasskey = passkey; } // page already authenticated with it
+SIM_EXPORT void sim_request_passkey_change(uint32_t passkey) { requestPasskeyChange(passkey); }
+// Live transport: the page reports the result of the UPDATEKEY write; only a successful
+// write commits the new key (same order as ble_loop).
+SIM_EXPORT void sim_passkey_update_result(uint32_t newKey)
+{
+    if (newKey == 0)
+    {
+        showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+        return;
+    }
+    setblePasskey(newKey);
+    showDialog("Passkey changed", lv_color_hex(0x22bb33));
+}
+// Test hook: open Settings exactly like the gear button, so closeValves is exercised.
+SIM_EXPORT void sim_open_settings() { uiOpenSettings(); }
 
 SIM_EXPORT void sim_set_linked(int linked)
 {
@@ -1346,6 +1438,9 @@ SIM_EXPORT void sim_set_linked(int linked)
         g_vsValid = false;
         g_valveBits = 0;
         car::valves = 0;
+        g_pendingPasskey = 0;
+        g_pendingPasskeySetAt = 0;
+        g_hasWaitingAuth = false;
     }
 }
 SIM_EXPORT void sim_set_can(int can) { car::can = can != 0; }

@@ -431,8 +431,13 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
         return;
     }
 
+    // A stance sets absolute targets: don't measure or consume the parked twist; hold any pending
+    // adoption's settle timer so it re-settles after the stance ends.
+    if (in.ignoreTwist)
+        adoptSince_ = in.nowMs;
+
     // ---- parked: adopt ground twist once after stopping / waking ----
-    if (!driving_ && needAdoptTwist_)
+    if (!driving_ && needAdoptTwist_ && !in.ignoreTwist)
     {
         out.state = HH_PARKED;
         if (minRideWant)
@@ -555,7 +560,7 @@ void HeightHoldLogic::update(const HeightHoldInputs &in, HeightHoldOutputs &out)
     const float db = presetBypass ? HH_DEADBAND_PRESET : HH_DEADBAND_PARKED;
     // While a below-min-ride lift is pending before twist adoption, do not vent high corners against
     // the flat preset (the twist is not known yet); below-target fills are still allowed.
-    const bool twistPending = !driving_ && needAdoptTwist_;
+    const bool twistPending = !driving_ && needAdoptTwist_ && !in.ignoreTwist;
     bool any = false;
     for (int i = 0; i < HH_CORNERS; i++)
     {

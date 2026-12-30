@@ -47,7 +47,7 @@
   <div class="bar">
     <button id="connect" class="primary" type="button">Connect</button>
     <label class="pass" for="passkey">Passkey
-      <input id="passkey" type="text" inputmode="numeric" autocomplete="off" maxlength="8" pattern="\d{4,8}" value="202778">
+      <input id="passkey" type="text" inputmode="numeric" autocomplete="off" maxlength="8" pattern="\d{1,8}" value="202778">
     </label>
     <button id="disconnect" type="button" disabled>Disconnect</button>
   </div>
@@ -69,7 +69,11 @@
   var REST_CHAR = 'f573f13f-b38e-415e-b8f0-59a6a19a4e02';
   var VALVE_CHAR = 'e225a15a-e816-4e9d-99b7-c384f91f273b';
   var PASSKEY_STORE = 'oasman_passkey';
-  var WRITE_TIMEOUT_MS = 3000;
+  var REST_WRITE_TIMEOUT_MS = 3000;
+  var VALVE_WRITE_TIMEOUT_MS = 1000;
+  var VALVE_RETRY_MS = 100;
+  var VALVE_UNACKED_MS = 1000;
+  var REST_YIELD_MS = 25;
   var AUTH_TIMEOUT_MS = 6000;
 
   var canvas = document.getElementById('lcd');
@@ -92,8 +96,10 @@
     connected: false, authed: false,
     lastStatusAt: 0, connectInfo: '',
     error: '', busyText: '', authPending: false, authTimer: 0, authSeq: 0,
-    restChain: Promise.resolve(), valveChain: Promise.resolve(),
-    restGen: 0, valveGen: 0, writeFailures: 0,
+    restChain: Promise.resolve(), restGen: 0, restFailures: 0,
+    connGen: 0, valveBusy: false, valveDesired: new Uint8Array(4), valveAcked: new Uint8Array(4),
+    valveRetryTimer: 0, valveUnackedAt: 0, updateKeyReport: null,
+    _onDisconnect: null, _onStatus: null, _onRest: null,
     errorKind: '', manualDisconnect: false, expectDisconnect: false
   };
 
@@ -129,9 +135,9 @@
 
   function passkeyProblem() {
     var raw = passInput.value.trim();
-    if (!raw) return 'Passkey is required — enter the manifold passkey (4-8 digits).';
-    if (!/^\d+$/.test(raw)) return 'Passkey must contain digits only (4-8 digits).';
-    if (!/^\d{4,8}$/.test(raw)) return 'Passkey must be 4-8 digits.';
+    if (!raw) return 'Passkey is required — enter the manifold passkey (1-8 digits).';
+    if (!/^\d+$/.test(raw)) return 'Passkey must contain digits only (1-8 digits).';
+    if (!/^\d{1,8}$/.test(raw)) return 'Passkey must be 1-8 digits.';
     return '';
   }
   function savePasskey(raw) {
@@ -139,7 +145,7 @@
   }
   try {
     var saved = localStorage.getItem(PASSKEY_STORE);
-    if (saved && /^\d{4,8}$/.test(saved)) passInput.value = saved;
+    if (saved && /^\d{1,8}$/.test(saved)) passInput.value = saved;
   } catch (_) {}
   passInput.addEventListener('input', function () {
     var cleaned = passInput.value.replace(/\D/g, '').slice(0, 8);
@@ -147,14 +153,14 @@
   });
   passInput.addEventListener('change', function () {
     var v = passInput.value.trim();
-    if (/^\d{4,8}$/.test(v)) savePasskey(v);
+    if (/^\d{1,8}$/.test(v)) savePasskey(v);
   });
 
   // Keep the page passkey field + localStorage in sync when the LVGL Settings screen
   // edits "Bluetooth Passkey" (harness.cpp calls window.OAS_BLE_PASSKEY_CHANGED).
   window.OAS_BLE_PASSKEY_CHANGED = function (value) {
     var s = String(value);
-    if (!/^\d{4,8}$/.test(s)) return;
+    if (!/^\d{1,8}$/.test(s)) return;
     passInput.value = s;
     savePasskey(s);
   };
@@ -195,7 +201,8 @@
     if (mod && typeof mod._sim_release_valves === 'function') {
       mod._sim_release_valves(); // harness closeValves(): emits a 0-bitset valve write in live mode
     } else if (st.connected) {
-      queueWrite(1, new Uint8Array(4));
+      st.valveDesired = new Uint8Array(4);
+      pumpValve();
     }
   }
   document.addEventListener('visibilitychange', function () {
@@ -268,15 +275,15 @@
     return p;
   }
 
-  function writeWithTimeout(ch, bytes) {
+  function writeWithTimeout(ch, bytes, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var settled = false;
       var timer = setTimeout(function () {
         if (settled) return; settled = true;
-        var err = new Error('write timed out after ' + WRITE_TIMEOUT_MS + ' ms');
+        var err = new Error('write timed out after ' + timeoutMs + ' ms');
         err.name = 'TimeoutError';
         reject(err);
-      }, WRITE_TIMEOUT_MS);
+      }, timeoutMs);
       function finish(ok, arg) {
         if (settled) return; settled = true; clearTimeout(timer);
         if (ok) resolve(arg); else reject(arg);
@@ -311,74 +318,123 @@
       }
     });
   }
-  function handleWriteFailure(kind, e) {
+  function disconnectForWrite(msg) {
+    st.expectDisconnect = true;
+    var d = st.device;
+    if (d && d.gatt && d.gatt.connected) { try { d.gatt.disconnect(); } catch (_) {} }
+    resetConnection();
+    setError(msg, 'write');
+  }
+  function handleWriteFailure(e) {
     if (!st.connected) return;
-    st.writeFailures++;
-    var label = kind === 1 ? 'Valve write' : 'REST write';
-    var reason = describeErr(e);
-    if (st.writeFailures >= 2) {
-      var msg = label + ' failed twice (' + reason + ') — disconnected from manifold. Press Connect to retry.';
-      st.expectDisconnect = true;
-      var d = st.device;
-      if (d && d.gatt && d.gatt.connected) { try { d.gatt.disconnect(); } catch (_) {} }
-      resetConnection();
-      setError(msg, 'write');
+    var reason = describeErr(e), n = ++st.restFailures;
+    if (n >= 2) {
+      disconnectForWrite('REST write failed twice (' + reason + ') — disconnected from manifold. Press Connect to retry.');
       return;
     }
-    setError('Bluetooth ' + label.toLowerCase() + ' failed: ' + reason + ' — recovering (retrying/subscribing)', 'write');
+    // Promise only what happens: REST re-subscribes.
+    setError('Bluetooth rest write failed: ' + reason + ' — re-subscribing', 'write');
     resubscribe();
   }
-
-  // One GATT queue per characteristic: REST packets serialise behind each other with a
-  // timeout, while valve bitsets use their own queue so releases are never stuck behind a
-  // hung 104-byte REST write.
-  function queueWrite(kind, data) {
-    if (!st.connected) return;
-    var ch = kind === 0 ? st.restChar : st.valveChar;
-    if (!ch) return;
-    var bytes = new Uint8Array(data);
-    var gen = kind === 0 ? st.restGen : st.valveGen;
-    function currentGen() { return kind === 0 ? st.restGen : st.valveGen; }
+  function sameBits(a, b) {
+    return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+  }
+  // Latest-value valve pump: one write in flight; a newer bitset only replaces the desired
+  // value, so a release is never resurrected by an older press. Started synchronously (pagehide).
+  // A clock from the first unacknowledged attempt (not reset by a later press/release)
+  // disconnects at 1 s; before that the latest bitset is retried every 100 ms.
+  function pumpValve() {
+    if (st.valveBusy || !st.connected || !st.valveChar) return;
+    if (sameBits(st.valveDesired, st.valveAcked)) { st.valveUnackedAt = 0; return; }
+    var gen = st.connGen, bytes = st.valveDesired.slice(0, 4), attemptAt = Date.now();
+    if (st.valveRetryTimer) { clearTimeout(st.valveRetryTimer); st.valveRetryTimer = 0; }
+    st.valveBusy = true;
+    writeWithTimeout(st.valveChar, bytes, VALVE_WRITE_TIMEOUT_MS).then(function () {
+      if (gen !== st.connGen) return; // settle from an old connection
+      st.valveBusy = false; st.valveAcked = bytes; st.valveUnackedAt = 0;
+      if (st.errorKind === 'write') clearError();
+      pumpValve();
+    }, function (e) {
+      if (gen !== st.connGen) return;
+      st.valveBusy = false; st.valveAcked = null; // reject/timeout leaves manifold state unknown
+      if (!st.valveUnackedAt) st.valveUnackedAt = attemptAt;
+      if (e && e.name === 'TimeoutError' || Date.now() - st.valveUnackedAt >= VALVE_UNACKED_MS) {
+        // A 1 s write timeout lands here too, so it disconnects at once.
+        disconnectForWrite('Valve write not acknowledged within 1 s (' + describeErr(e) +
+          ') — disconnected from manifold. Press Connect to retry.');
+        return;
+      }
+      setError('Bluetooth valve write failed: ' + describeErr(e) +
+        ' — retrying (no acknowledgement within 1 s disconnects)', 'write');
+      st.valveRetryTimer = setTimeout(function () {
+        st.valveRetryTimer = 0;
+        if (gen === st.connGen) pumpValve();
+      }, VALVE_RETRY_MS);
+    });
+  }
+  // REST packets still serialise with a timeout in their own queue so valve writes never wait
+  // behind a hung 104-byte REST write. REST yields while a valve write is in flight or
+  // unacknowledged (exits on a connection change, so a lost link cannot deadlock it).
+  function queueRest(data) {
+    if (!st.connected || !st.restChar) return;
+    var bytes = new Uint8Array(data), gen = st.restGen, conn = st.connGen;
+    var isUpdateKey = bytes.length >= 9 && parseU16(bytes, 0) === 22 && parseU32(bytes, 8) === 3;
+    var updateKeyReported = false;
+    function reportUpdateKey(ok) {
+      if (!isUpdateKey || updateKeyReported) return;
+      updateKeyReported = true;
+      if (st.updateKeyReport === reportUpdateKey) st.updateKeyReport = null;
+      if (mod && typeof mod._sim_passkey_update_result === 'function')
+        mod._sim_passkey_update_result(ok ? parseU32(bytes, 4) : 0);
+    }
+    if (isUpdateKey) st.updateKeyReport = reportUpdateKey;
     function run() {
-      if (!st.connected || gen !== currentGen()) return Promise.resolve();
-      var c = kind === 0 ? st.restChar : st.valveChar;
-      if (!c) return Promise.resolve();
-      return writeWithTimeout(c, bytes).then(function () {
-        if (gen === currentGen()) {
-          st.writeFailures = 0;
-          if (st.errorKind === 'write') clearError();
+      if (!st.connected || gen !== st.restGen || conn !== st.connGen || !st.restChar) {
+        reportUpdateKey(false);
+        return Promise.resolve();
+      }
+      if (st.valveBusy || !sameBits(st.valveDesired, st.valveAcked)) {
+        return new Promise(function (resolve) {
+          (function wait() {
+            if (!st.connected || gen !== st.restGen || conn !== st.connGen || !st.restChar) { resolve(); return; }
+            if (!st.valveBusy && sameBits(st.valveDesired, st.valveAcked)) { resolve(); return; }
+            setTimeout(wait, REST_YIELD_MS);
+          })();
+        }).then(run);
+      }
+      return writeWithTimeout(st.restChar, bytes, REST_WRITE_TIMEOUT_MS).then(function () {
+        if (gen === st.restGen && conn === st.connGen) {
+          st.restFailures = 0; if (st.errorKind === 'write') clearError();
         }
+        reportUpdateKey(gen === st.restGen && conn === st.connGen);
       }, function (e) {
-        if (e && e.name === 'TimeoutError') {
-          if (kind === 0) { st.restGen++; st.restChain = Promise.resolve(); }
-          else { st.valveGen++; st.valveChain = Promise.resolve(); }
-        }
+        reportUpdateKey(false);
+        if (conn === st.connGen && e && e.name === 'TimeoutError') { st.restGen++; st.restChain = Promise.resolve(); }
         throw e;
       });
     }
-    var fail = function (e) { handleWriteFailure(kind, e); };
-    if (kind === 1) {
-      st.valveChain = st.valveChain.then(run, run).then(function () {}, fail);
-    } else {
-      st.restChain = st.restChain.then(run, run).then(function () {}, fail);
-    }
+    st.restChain = st.restChain.then(run, run).then(function () {}, function (e) {
+      if (conn === st.connGen) handleWriteFailure(e);
+    });
   }
   // The WASM harness forwards every REST packet / valve bitset here.
   window.OAS_BLE_SEND = function (kind, bytes) {
-    queueWrite(kind, bytes);
+    if (kind !== 1) { queueRest(bytes); return; }
+    st.valveDesired = new Uint8Array(bytes);
+    pumpValve();
   };
 
   function requestAllState() {
     // Config read (cmd 21, setValues=0), preset reports 0..4 (cmd 18), status text (cmd 36).
-    queueWrite(0, buildPacket(21));
+    queueRest(buildPacket(21));
     for (var i = 0; i < 5; i++) {
       var p = buildPacket(18);
       // PresetPacket puts the profile index in args16[4], i.e. packet bytes 4 + 8..9.
       p[12] = i & 0xff;
       p[13] = (i >> 8) & 0xff;
-      queueWrite(0, p);
+      queueRest(p);
     }
-    queueWrite(0, buildPacket(36));
+    queueRest(buildPacket(36));
   }
 
   function sendAuth() {
@@ -386,6 +442,7 @@
     if (problem) { setError(problem); passInput.focus(); return; }
     var pk = parseInt(passInput.value.trim(), 10);
     savePasskey(String(pk));
+    if (mod && typeof mod._sim_set_passkey === 'function') mod._sim_set_passkey(pk);
     st.authed = false;
     st.authPending = true;
     st.error = '';
@@ -400,7 +457,7 @@
       setError('Authentication timed out after 6 s — no reply from the manifold. Check it is awake and the passkey is correct, then press Authenticate to retry or Disconnect.');
     }, AUTH_TIMEOUT_MS);
     setStatus('Authenticating…', 'warn');
-    queueWrite(0, buildAuthPacket(pk, 0));
+    queueRest(buildAuthPacket(pk, 0));
   }
 
   function onRestNotify(v) {
@@ -443,15 +500,22 @@
   function resetConnection() {
     clearAuthTimer();
     st.authSeq++;
+    if (st.device && st._onDisconnect) st.device.removeEventListener('gattserverdisconnected', st._onDisconnect);
+    if (st.statusChar && st._onStatus) st.statusChar.removeEventListener('characteristicvaluechanged', st._onStatus);
+    if (st.restChar && st._onRest) st.restChar.removeEventListener('characteristicvaluechanged', st._onRest);
+    st._onDisconnect = st._onStatus = st._onRest = null;
     st.authPending = false;
     st.connected = false;
     st.authed = false;
+    st.connGen++;
+    if (st.valveRetryTimer) { clearTimeout(st.valveRetryTimer); st.valveRetryTimer = 0; }
+    st.valveBusy = false; st.valveDesired = new Uint8Array(4); st.valveAcked = new Uint8Array(4);
+    st.valveUnackedAt = 0;
     st.restChar = null; st.statusChar = null; st.valveChar = null;
     st.server = null; st.service = null; st.lastStatusAt = 0;
     st.device = null;
-    st.restGen++; st.valveGen++;
-    st.restChain = Promise.resolve(); st.valveChain = Promise.resolve();
-    st.writeFailures = 0;
+    st.restGen++; st.restChain = Promise.resolve(); st.restFailures = 0;
+    if (st.updateKeyReport) { var reportKey = st.updateKeyReport; st.updateKeyReport = null; reportKey(false); }
     st.busyText = '';
     if (mod) mod._sim_set_ble_connected(0);
     disconnectBtn.disabled = true;
@@ -482,13 +546,15 @@
       });
       st.device = device;
       var devName = device.name || 'manifold';
-      device.addEventListener('gattserverdisconnected', function () {
+      st._onDisconnect = function () {
+        if (st.device !== device) return; // stale device event
         var manual = st.manualDisconnect || st.expectDisconnect;
         st.manualDisconnect = false;
         st.expectDisconnect = false;
         resetConnection();
         if (!manual) setError('Disconnected from ' + devName + ' — press Connect to reconnect.');
-      });
+      };
+      device.addEventListener('gattserverdisconnected', st._onDisconnect);
       st.busyText = 'Connecting to ' + devName + '…';
       setStatus(st.busyText, 'warn');
       var server = await device.gatt.connect();
@@ -499,15 +565,16 @@
       st.restChar = await service.getCharacteristic(REST_CHAR);
       st.valveChar = await service.getCharacteristic(VALVE_CHAR);
       // Register listeners BEFORE startNotifications so an early notification is not dropped.
-      st._onStatus = function (e) { onStatusNotify(e.target.value); };
-      st._onRest = function (e) { onRestNotify(e.target.value); };
+      st._onStatus = function (e) { if (e.target === st.statusChar) onStatusNotify(e.target.value); };
+      st._onRest = function (e) { if (e.target === st.restChar) onRestNotify(e.target.value); };
       st.statusChar.addEventListener('characteristicvaluechanged', st._onStatus);
       st.restChar.addEventListener('characteristicvaluechanged', st._onRest);
       st.connected = true;
       st.busyText = '';
-      st.restGen++; st.valveGen++;
-      st.restChain = Promise.resolve(); st.valveChain = Promise.resolve();
-      st.writeFailures = 0;
+      st.connGen++; st.restGen++;
+      st.restChain = Promise.resolve(); st.restFailures = 0;
+      st.valveBusy = false; st.valveDesired = new Uint8Array(4); st.valveAcked = new Uint8Array(4);
+      st.valveUnackedAt = 0;
       await st.statusChar.startNotifications();
       await st.restChar.startNotifications();
       if (mod) mod._sim_set_ble_connected(1);

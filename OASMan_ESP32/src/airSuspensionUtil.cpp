@@ -341,6 +341,19 @@ byte getActiveProfileIndex()
     return (byte)profileIndexSanitized(raw, MAX_PROFILE_COUNT, RIDE_HEIGHT_PRESET_NUMBER);
 }
 
+// Height hold calls this on the parked->driving transition: profile 0 (air out) is only a one-off
+// command and must not remain the hold target while driving (or after stopping at a light). The
+// index-0 check is repeated under the preset lock so a preset the user just chose is not overwritten.
+void switchActiveProfileOffAirOut()
+{
+    std::lock_guard<std::mutex> lk(s_presetLoadMx);
+    if (getActiveProfileIndex() == 0)
+    {
+        activeProfileIndex.store((uint8_t)RIDE_HEIGHT_PRESET_NUMBER);
+        activeProfileCommanded.store(true);
+    }
+}
+
 static bool loadProfileAirUpInternal(int profileIndex, bool autoSource, bool airOut = false)
 {
     std::lock_guard<std::mutex> lk(s_presetLoadMx);
@@ -506,12 +519,14 @@ bool isVehicleInUse()
 
 bool isKeepAliveTimerExpired()
 {
-    return millis() > (lastTimeLive + getsystemShutoffTimeM() * 60 * 1000);
+    // Wrap-safe elapsed-time comparison; the minutes->ms product is uint32_t (same meaning as before).
+    const uint32_t durationMs = getsystemShutoffTimeM() * 60u * 1000u;
+    return (uint32_t)(millis() - lastTimeLive) > durationMs;
 }
 
 bool isKeepAliveTimeReadyForShutdownRoutine()
 {
-    return millis() > (lastTimeLive + AIR_OUT_AFTER_SHUTDOWN_MS); // 5 seconds before choosing it is actually shut down... sure why not
+    return (uint32_t)(millis() - lastTimeLive) > (uint32_t)AIR_OUT_AFTER_SHUTDOWN_MS; // 5 seconds before choosing it is actually shut down... sure why not
 }
 
 // in the future we can call this from bluetooth functions to keep the device alive longer if actively using bluetooth while the vehicle is off

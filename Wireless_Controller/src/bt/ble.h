@@ -21,6 +21,8 @@ void ble_setup();
 void ble_loop();
 void disconnect(bool showDialogOnDisconnect = true);
 const char *ble_getMAC();
+// Ask the manifold to rotate the BLE passkey; only committed once the manifold gets UPDATEKEY.
+void requestPasskeyChange(uint32_t newPasskey);
 // Latest vehicle status from the manifold; safe from any task. false if the link is down, the
 // manifold sends no status block, or the last status packet is older than 1 s.
 bool getVehicleStatus(VehicleStatus &out);

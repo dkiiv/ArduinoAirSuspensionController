@@ -152,7 +152,7 @@ void ScrManual::init(lv_obj_t *parent)
 
     lv_obj_t *mid = plain(this->scr, 0, midY, scrW, midH, M_BG, M_BG, 0, 0);
     lv_obj_remove_flag(mid, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *back = plain(mid, 8, (midH - 44) / 2, 86, 44, M_SURF, M_HAIR, 1, 22);
+    lv_obj_t *back = plain(mid, 4, (midH - 44) / 2, 96, 44, M_SURF, M_HAIR, 1, 22); // "< Back" is 83 px wide
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(back, backCb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *backLbl = lv_label_create(back);
@@ -218,13 +218,13 @@ void ScrManual::init(lv_obj_t *parent)
         p.nm = lv_label_create(band);
         lv_obj_set_style_text_font(p.nm, &font_mont_20, 0);
         lv_obj_set_style_text_color(p.nm, lv_color_hex(M_DIM), 0);
-        lv_label_set_text(p.nm, kPills[i].name);
-        lv_obj_align(p.nm, LV_ALIGN_TOP_MID, 0, land_ ? 3 : 6);
+        lv_label_set_text(p.nm, (!land_ && kPills[i].wheelCount == 2) ? (i < 3 ? "Front" : "Rear") : kPills[i].name);
+        lv_obj_align(p.nm, LV_ALIGN_TOP_MID, 0, land_ ? 0 : 6);
         p.val = lv_label_create(band);
         lv_obj_set_style_text_font(p.val, &font_mont_20, 0);
         lv_obj_set_style_text_color(p.val, lv_color_hex(M_TEXT), 0);
         lv_label_set_text(p.val, "0");
-        lv_obj_align(p.val, LV_ALIGN_BOTTOM_MID, 0, land_ ? -3 : -6);
+        lv_obj_align(p.val, LV_ALIGN_BOTTOM_MID, 0, land_ ? 0 : -6);
     }
 }
 

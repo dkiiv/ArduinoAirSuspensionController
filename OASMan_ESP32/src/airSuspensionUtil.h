@@ -47,6 +47,8 @@ bool isVehicleOn();
 bool isVehicleInUse();
 // Profile index of the last loadProfileAirUp() call (the active height/pressure preset).
 byte getActiveProfileIndex();
+// Replace active profile 0 (air out / baseProfile 0) with the ride preset under the preset lock.
+void switchActiveProfileOffAirOut();
 // Deferred cold-boot "rise on start" preset load (runs once vehicle-in-use is stable and healthy).
 void requestRiseOnStart();
 bool isParkedForRemote();

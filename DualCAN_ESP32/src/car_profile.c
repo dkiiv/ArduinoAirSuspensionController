@@ -253,7 +253,11 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
             *hash = '\0';
         char *eq = strchr(line, '=');
         if (!eq)
+        {
+            if (*trim(line))
+                return fail(f, err, errlen, "profile.cfg line without '='");
             continue;
+        }
         *eq = '\0';
         char *k = trim(line);
         char *v = trim(eq + 1);
@@ -338,6 +342,10 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
         {
             strncpy(p->ble_name, v, sizeof(p->ble_name) - 1);
             p->ble_name[sizeof(p->ble_name) - 1] = '\0';
+        }
+        else
+        {
+            return fail(f, err, errlen, "unknown key %s", k);
         }
     }
     fclose(f);
@@ -440,11 +448,14 @@ bool car_profile_load(car_profile_t *p, const char *dir, char *err, size_t errle
                 fg = &found[i];
         if (fg)
         {
-            for (int i = 0; i < fg->val_count && p->gear_count < CP_MAX_GEAR; i++)
+            for (int i = 0; i < fg->val_count; i++)
             {
                 uint8_t code = gear_code_from_text(fg->val_text[i]);
                 if (code == 0)
                     continue;
+                if (p->gear_count >= CP_MAX_GEAR)
+                    return fail(NULL, err, errlen, "more than %d gear values for %s (use gear_map=)", CP_MAX_GEAR,
+                                gear.name);
                 p->gear_raw[p->gear_count] = fg->val_raw[i];
                 p->gear_code[p->gear_count] = code;
                 p->gear_count++;

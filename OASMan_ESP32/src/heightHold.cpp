@@ -233,8 +233,20 @@ void heightHoldLoop()
         s_lastState = out.state;
     }
 
+    // The stance may have changed after the snapshot above (e.g. an explicit preset load ended it):
+    // the cancellation policy has run, but this tick's targets are stale so issue no goals.
+    if (stanceGet() != stance)
+        return;
+
     if (!in.enabled)
         return;
+
+    // This tick's targets came from profile 0: switch to the ride preset and skip this tick.
+    if (nowDriving && getActiveProfileIndex() == 0)
+    {
+        switchActiveProfileOffAirOut();
+        return;
+    }
 
     for (int i = 0; i < HH_CORNERS; i++)
     {

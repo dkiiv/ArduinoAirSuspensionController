@@ -146,9 +146,11 @@ void app_main(void)
     {
         ESP_LOGE(TAG, "BLE disabled: not provisioned. Set unique ble_name= (1..%d chars, exact manifold bleName, "
                       "not 'OASMan') and a unique non-zero bridge_key (not default) — either bridge_key= in "
-                      "profile.cfg or a non-default -DCAN_BRIDGE_AUTH_KEY= build flag (profile value wins) — "
-                      "and build the manifold with the matching -DCAN_BRIDGE_AUTH_KEY=...; or build this "
-                      "firmware with -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 for a deliberate bench setup.",
+                      "profile.cfg or a non-default -DCAN_BRIDGE_AUTH_KEY= build flag; profile.cfg values win, "
+                      "so replace the shipped ble_name= placeholder and replace or delete bridge_key= — "
+                      "and build the manifold with the matching -DCAN_BRIDGE_AUTH_KEY=...; for a deliberate "
+                      "bench session build this firmware with -DCAN_BRIDGE_ALLOW_DEFAULT_PROVISIONING=1 and "
+                      "set ble_name=OASMan (or delete the ble_name= line).",
                  CAN_BRIDGE_BLE_NAME_MAX);
     }
     uint32_t last_report = 0;

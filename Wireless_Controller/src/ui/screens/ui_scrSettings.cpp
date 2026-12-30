@@ -16,6 +16,14 @@
 
 ScrSettings scrSettings(false);
 
+// Clamp keyboard/slider input to the width of the config field it is stored in.
+template <typename T>
+static T clampSetting(int32_t v)
+{
+    const int32_t maxValue = (T)-1;
+    return (T)(v < 0 ? 0 : (v > maxValue ? maxValue : v));
+}
+
 lv_obj_t *ScrSettings::addSettingsPage(lv_obj_t *pages_container, bool hiddenInitially)
 {
     if (this->settingsPageCount >= kSettingsMaxPages) {
@@ -676,20 +684,14 @@ void ScrSettings::init(lv_obj_t *parent)
 
     this->ui_auxPulseDuration = new Option(aux_page, OptionType::KEYBOARD_INPUT_NUMBER, "Pulse duration", {.INT = 0}, [](void *data)
     {
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        util_configValues._auxillaryOutputConfig()->time = (uint8_t)v;
+        util_configValues._auxillaryOutputConfig()->time = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
 
     this->ui_auxIntervalCycles = new Option(aux_page, OptionType::KEYBOARD_INPUT_NUMBER, "Interval (cycles)", {.INT = 0}, [](void *data)
     {
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        util_configValues._auxillaryOutputConfig()->interval = (uint8_t)v;
+        util_configValues._auxillaryOutputConfig()->interval = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -856,7 +858,7 @@ void ScrSettings::init(lv_obj_t *parent)
         applyThemePreset((ThemePreset)presetId);
         runNextFrame([]() { reinitializeScreens(); });
     };
-    this->ui_themePreset = new RadioOption(screen_settings_page, themePresetText, 4, themePresetCB, getCurrentThemePreset() >= 0 ? getCurrentThemePreset() : 0);
+    this->ui_themePreset = new RadioOption(screen_settings_page, themePresetText, 4, themePresetCB, getCurrentThemePreset());
 
     // Custom color picker button
     allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Custom Color Picker", {.STRING = ""}, [](void *data) {
@@ -864,7 +866,7 @@ void ScrSettings::init(lv_obj_t *parent)
     }));
 
     #ifndef SCREEN_MODE_CIRCLE
-    new Option(screen_settings_page, OptionType::BUTTON, "Upload custom car (USB)", {.STRING = test}, [](void *data)
+    allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Upload custom car (USB)", {.STRING = test}, [](void *data)
     {
         currentScr->showMsgBox("Upload custom car images?",
             "Wait on this screen and open the OAS-Man Car Creator web tool (oasman.dev/controllerCarCreator) in your browser and follow the instructions on the final step there. Click 'Start' when it says to.",
@@ -877,9 +879,9 @@ void ScrSettings::init(lv_obj_t *parent)
                 ESP.restart();
             },
             []() -> void {}, false);
-    });
+    }));
 
-    new Option(screen_settings_page, OptionType::BUTTON, "Clear custom car images", {.STRING = test}, [](void *data)
+    allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Clear custom car images", {.STRING = test}, [](void *data)
     {
         currentScr->showMsgBox("Clear custom car?",
             "This removes USB-uploaded car and wheel images from flash. Default preset graphics will be used after reboot.",
@@ -894,7 +896,7 @@ void ScrSettings::init(lv_obj_t *parent)
                 });
             },
             []() -> void {}, false);
-    });
+    }));
 #endif
 
     // --- Config page ---
@@ -903,22 +905,30 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config1 = new Option(config_page, OptionType::SLIDER, "Bag Max PSI", {.INT = 200}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._bagMaxPressure() = (uint32_t)data;
+        *util_configValues._bagMaxPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
-    ((Option *)this->ui_config1)->setSliderParams(1, 256, true, LV_EVENT_RELEASED);
+    ((Option *)this->ui_config1)->setSliderParams(1, 255, true, LV_EVENT_RELEASED);
 
     allOptions.push_back(new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bluetooth Passkey (6 digits)", {.INT = (int)getblePasskey()}, [](void *data)
     {
         log_i("Pressed %i", (data));
-        setblePasskey((uint32_t)data);
-        if (isConnectedToManifold()) {
-            AuthPacket pkt(getblePasskey(), AuthResult::AUTHRESULT_UPDATEKEY);
-            sendRestPacket(&pkt);
-        } else {
-            authblacklist.clear();
+        const uint32_t newPasskey = (uint32_t)(uintptr_t)data;
+        if (newPasskey < 1u || newPasskey > 999999u)
+        {
+            showDialog("Passkey must be 1-999999", lv_color_hex(0xFF0000));
+            return;
         }
+        if (isConnectedToManifold())
+        {
+            // Committed only when the manifold accepts UPDATEKEY; ble_loop shows the dialog.
+            requestPasskeyChange(newPasskey);
+            return;
+        }
+        // Offline (or correcting a mismatch): store locally, applied on next connect.
+        setblePasskey(newPasskey);
+        authblacklist.clear();
         alertValueUpdated();
     }));
 
@@ -933,7 +943,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config3 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor On PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._compressorOnPSI() = (uint32_t)data;
+        *util_configValues._compressorOnPSI() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -941,7 +951,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config4 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor Off PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._compressorOffPSI() = (uint32_t)data;
+        *util_configValues._compressorOffPSI() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -949,10 +959,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config9 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor Crank Offset (Seconds)", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        *util_configValues._compressorCrankOffset() = (uint8_t)v;
+        *util_configValues._compressorCrankOffset() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -960,7 +967,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config5 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Pressure Sensor Rating PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._pressureSensorMax() = (uint32_t)data;
+        *util_configValues._pressureSensorMax() = clampSetting<uint16_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -968,7 +975,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config7 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bag Stretch Below PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._AirUpBagStretchTriggerBelowPressure() = (uint32_t)data;
+        *util_configValues._AirUpBagStretchTriggerBelowPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -976,7 +983,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config8 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bag Stretch PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._AirUpBagStretchPressure() = (uint32_t)data;
+        *util_configValues._AirUpBagStretchPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -984,7 +991,7 @@ void ScrSettings::init(lv_obj_t *parent)
     // --- Wifi / Update page ---
     lv_obj_t *wifi_update_page = this->addSettingsPage(pages_container, true);
 
-    char buf[50];
+    char buf[64]; // full WPA2 passphrase (max 63 chars) plus terminator
 
     // SSID selection is a dropdown that scans for nearby networks when opened.
     // The first option is always the currently saved SSID (so the closed value stays put when
@@ -1049,19 +1056,20 @@ void ScrSettings::init(lv_obj_t *parent)
         WiFi.scanNetworks(true /* async */, false /* show hidden */);
     }, LV_EVENT_CLICKED, this);
 
-    strncpy(buf, getwifiPassword().c_str(), sizeof(buf));
+    strncpy(buf, getwifiPassword().c_str(), sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
     OptionValue wifiOptionValue;
     wifiOptionValue.STRING = buf;
 
     Option *pass = new Option(wifi_update_page, OptionType::KEYBOARD_INPUT_TEXT, "PASS", wifiOptionValue, [](void *data)
     {
-        log_i("Typed %s", ((char *)data));
         setwifiPassword(((char *)data));
         alertValueUpdated();
         ((ScrSettings *)currentScr)->updateUpdateButtonVisbility();
     });
     allOptions.push_back(pass);
 
+    lv_textarea_set_max_length(pass->rightHandObj, 63); // WPA2 passphrase maximum
     lv_textarea_set_password_mode(pass->rightHandObj, true);
     lv_textarea_set_password_show_time(pass->rightHandObj, 10000);
 
@@ -1168,7 +1176,28 @@ void ScrSettings::loop()
     if (this->wifiScanInProgress)
     {
         int n = WiFi.scanComplete();
-        if (n >= 0)
+        if (n == WIFI_SCAN_FAILED)
+        {
+            // The async scan failed: end it so the user can start another, and say so.
+            this->wifiScanInProgress = false;
+            WiFi.scanDelete();
+            WiFi.mode(WIFI_OFF);
+            const String saved = getwifiSSID();
+            this->scannedSSIDs.clear();
+            this->scannedSSIDs.push_back(saved);
+            String opts = saved.length() > 0 ? saved : String("Select network");
+            opts += "\nScan failed";
+            lv_dropdown_set_options(this->ui_wifiSSID->rightHandObj, opts.c_str());
+            lv_dropdown_set_selected(this->ui_wifiSSID->rightHandObj, 0);
+            if (lv_dropdown_is_open(this->ui_wifiSSID->rightHandObj))
+            {
+                lv_dropdown_close(this->ui_wifiSSID->rightHandObj);
+                lv_dropdown_open(this->ui_wifiSSID->rightHandObj);
+                alignDropdownList(this->ui_wifiSSID->rightHandObj, scaledX(10), true);
+            }
+            showDialog("WiFi scan failed", lv_color_hex(0xFF0000));
+        }
+        else if (n >= 0)
         {
             this->wifiScanInProgress = false;
             this->scannedSSIDs.clear();
