@@ -5,6 +5,7 @@
 // http://retro.moe/unijoysticle2
 
 #include "bp32.h"
+#include "ble.h"
 
 //
 // README FIRST, README FIRST, README FIRST
@@ -34,6 +35,8 @@ struct OASMANJoystickState
 };
 // OASMANControllerData previousControllerData[BP32_MAX_GAMEPADS];
 OASMANJoystickState oasmanJoystickState[BP32_MAX_GAMEPADS];
+void joystickLoop2(int joystickIndex, int32_t x, int32_t y, bool right);
+static void releaseGamepadValves();
 
 // This callback gets called any time a new gamepad is connected.
 // Up to 4 gamepads can be connected at the same time.
@@ -91,6 +94,7 @@ void onDisconnectedController(ControllerPtr ctl)
     {
         Serial.println("CALLBACK: Controller disconnected, but not found in myControllers");
     }
+    releaseGamepadValves();
 }
 
 void dumpGamepad(ControllerPtr ctl)
@@ -220,7 +224,7 @@ void runJoystickInput(bool *val,
     }
 }
 
-void joystickLoop2(ControllerPtr ctl, bool right = false)
+void joystickLoop2(int joystickIndex, int32_t x, int32_t y, bool right)
 {
 
     // steps:
@@ -229,26 +233,7 @@ void joystickLoop2(ControllerPtr ctl, bool right = false)
     // 3. check if criteria to close valve (basically, boolean not on the criteria to open)
     // 4. if should close, check
 
-    OASMANJoystickState *thisJoystickState = &oasmanJoystickState[ctl->index()];
-
-    int32_t x = right ? ctl->axisRX() : ctl->axisX();
-    int32_t y = right ? ctl->axisRY() : ctl->axisY();
-
-    // for single joystick controllers, go ahead and override it so if we are holding the b button it grabs the only joystick available
-    if (ctl->b())
-    {
-        if (right)
-        {
-            x = ctl->axisX();
-            y = ctl->axisY();
-        }
-        else
-        {
-            // left joystick is always 0 while b button is pressed
-            x = 0;
-            y = 0;
-        }
-    }
+    OASMANJoystickState *thisJoystickState = &oasmanJoystickState[joystickIndex];
 
     const int threshold = 400;
 
@@ -279,6 +264,26 @@ void joystickLoop2(ControllerPtr ctl, bool right = false)
     a = right ? getWheel(WHEEL_REAR_DRIVER)->getOutSolenoid() : getWheel(WHEEL_FRONT_DRIVER)->getOutSolenoid();
     b = right ? getWheel(WHEEL_REAR_PASSENGER)->getOutSolenoid() : getWheel(WHEEL_FRONT_PASSENGER)->getOutSolenoid();
     runJoystickInput(val, a, b, y >= threshold);
+}
+
+static void releaseGamepadValves()
+{
+    for (int i = 0; i < BP32_MAX_GAMEPADS; i++)
+    {
+        joystickLoop2(i, 0, 0, false);
+        joystickLoop2(i, 0, 0, true);
+    }
+}
+
+static bool anyGamepadJoystickHeld()
+{
+    for (int i = 0; i < BP32_MAX_GAMEPADS; i++)
+    {
+        const OASMANJoystickState &s = oasmanJoystickState[i];
+        if (s.up || s.down || s.left || s.right || s.rup || s.rdown || s.rleft || s.rright)
+            return true;
+    }
+    return false;
 }
 
 #ifdef oldjoystickcode
@@ -624,16 +629,27 @@ void passUpDriverDown(int ms)
 }
 void doDance()
 {
+    if (freshVehicleMoving())
+    {
+        Serial.println("Not doing dance: vehicle moving");
+        return;
+    }
     Serial.println("Doing dance sequence!");
     int timing = 600;
     // initialize by dropping for half the time of one side
     passUpDriverDown(timing / 2);
     for (int i = 0; i < 5; i++)
     {
+        if (freshVehicleMoving())
+            return;
         driverUpPassDown(timing);
+        if (freshVehicleMoving())
+            return;
         passUpDriverDown(timing);
     }
 
+    if (freshVehicleMoving())
+        return;
     Serial.println("Loading profile 2");
     // TODO: make base profile work (look in other spots in app for this)
     // go to the 2nd profile since that is default right now for ride height.
@@ -743,6 +759,7 @@ void processGamepad(ControllerPtr ctl)
     if (ctl->miscSystem()) // pressing the system button on the controller
     {
         Serial.println("Misc button pressed, controller disconnecting");
+        releaseGamepadValves();
         ctl->disconnect();
 
         // reset armed state
@@ -768,8 +785,11 @@ void processGamepad(ControllerPtr ctl)
         armedIsHeldDown = false;
     }
 
-    if (!armed)
+    if (!armed || freshVehicleMoving())
     {
+        // Feed zeros so a held stick takes the existing close branch.
+        joystickLoop2(ctl->index(), 0, 0, false);
+        joystickLoop2(ctl->index(), 0, 0, true);
         return;
     }
 
@@ -777,9 +797,22 @@ void processGamepad(ControllerPtr ctl)
 
     updateKonami(ctl);
 
+    int32_t x = ctl->axisX();
+    int32_t y = ctl->axisY();
+    int32_t rx = ctl->axisRX();
+    int32_t ry = ctl->axisRY();
+    // for single joystick controllers, holding b grabs the only joystick
+    if (ctl->b())
+    {
+        x = 0;
+        y = 0;
+        rx = ctl->axisX();
+        ry = ctl->axisY();
+    }
+
     // joystickLoop(ctl);
-    joystickLoop2(ctl, false);
-    joystickLoop2(ctl, true);
+    joystickLoop2(ctl->index(), x, y, false);
+    joystickLoop2(ctl->index(), rx, ry, true);
     // getManifold()->debugOut();
 }
 
@@ -1069,6 +1102,8 @@ void bp32_loop()
     bool dataUpdated = BP32.update();
     if (dataUpdated)
         processControllers();
+    if (anyGamepadJoystickHeld() && freshVehicleMoving())
+        releaseGamepadValves();
 
     // The main loop must have some kind of "yield to lower priority task" event.
     // Otherwise, the watchdog will get triggered.

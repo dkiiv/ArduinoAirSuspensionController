@@ -2,8 +2,15 @@
 #include "airSuspensionUtil.h"
 #include "manifoldSaveData.h"
 #include "aiPressureUtil.h"
+#include "../heightHold.h"
 
 bool bp32ServiceStarted = false;
+
+static void startTask(TaskFunction_t fn, const char *name, uint32_t stack, void *param)
+{
+    if (xTaskCreate(fn, name, stack, param, 1000, NULL) != pdPASS)
+        Serial.printf("Task create failed: %s (stack %u)\n", name, (unsigned)stack);
+}
 
 void task_bluetooth(void *parameters)
 {
@@ -100,6 +107,18 @@ void task_wheel(void *parameters)
     }
 }
 
+// Height-hold controller (height-sensor mode + maintain pressure): holds preset plane, accepts
+// ground twist, detects loads/leaks, min-ride floor while ON, never actuates while OFF.
+void task_heightHold(void *parameters)
+{
+    (void)parameters;
+    for (;;)
+    {
+        heightHoldLoop();
+        delay(200);
+    }
+}
+
 void task_trainAI(void *parameters)
 {
     trainOffsetModels(); // boot: refit all 4 from stored samples
@@ -117,73 +136,41 @@ void task_trainAI(void *parameters)
 
 void setup_tasks()
 {
+#if ENABLE_CAN_BRIDGE
+    // Create the height-hold mutex / reset logic before any task can call height-hold hooks.
+    heightHoldSetup();
+#endif
 
     //   Bluetooth Task
 
-    xTaskCreate(
-        task_bluetooth,
-        "Bluetooth",
-        512 * 6,
-        NULL,
-        1000,
-        NULL);
+    startTask(task_bluetooth, "Bluetooth", 512 * 6, NULL);
 
 #if SCREEN_ENABLED == true
     // Manifold OLED Task
-    xTaskCreate(
-        task_screen,
-        "OLED",
-        512 * 4,
-        NULL,
-        1000,
-        NULL);
+    startTask(task_screen, "OLED", 512 * 4, NULL);
 #endif
 
     // Compressor Control Task
-    xTaskCreate(
-        task_compressor,
-        "Compressor Control",
-        512 * 4,
-        NULL,
-        1000,
-        NULL);
+    startTask(task_compressor, "Compressor Control", 512 * 4, NULL);
 
     // Rf Receiver Task
-    xTaskCreate(
-        task_rfReceiver,
-        "RF Receiver",
-        512 * 4,
-        NULL,
-        1000,
-        NULL);
+    startTask(task_rfReceiver, "RF Receiver", 512 * 4, NULL);
 
     // Wheel Tasks
     for (int i = 0; i < 4; i++)
     {
-        xTaskCreate(
-            task_wheel,
-            "Wheel Task",
-            512 * 5,
-            getWheel(i),
-            1000,
-            NULL);
+        startTask(task_wheel, "Wheel Task", 512 * 8, getWheel(i));
     }
 
     // bluepad32 Controller Task
-    xTaskCreate(
-        task_bp32_controller,
-        "BP32 Task",
-        512 * 5,
-        NULL,
-        1000,
-        NULL);
+    startTask(task_bp32_controller, "BP32 Task", 512 * 5, NULL);
+
+    // Height-hold controller task (height-sensor mode automatic leveling). Optional CAN-bridge feature.
+#if ENABLE_CAN_BRIDGE
+    startTask(task_heightHold, "Height Hold", 512 * 8, NULL);
+#endif
 
     //  Train AI Task
-    xTaskCreate(
-        task_trainAI,
-        "trainAI",
-        512 * 6, // was: 512*4 (measured only 224 bytes headroom at boot); right-size via the boot high-water-mark print in task_trainAI
-        NULL,
-        1000,
-        NULL);
+    // was: 512*4 (measured only 224 bytes headroom at boot); right-size via the boot high-water-mark print in task_trainAI
+    startTask(task_trainAI, "trainAI", 512 * 6, NULL);
 }

@@ -197,6 +197,7 @@ void onBLEConnectionCompleted();
 void clearPackets();
 bool getBTRestPacketToSend(BTOasPacket *copyTo);
 void sendRestPacket(BTOasPacket *packet);
+void requeueRestPacketFront(BTOasPacket *packet);
 void setupRestSemaphore();
 
 void showDialog(const char *text, lv_color_t color = {0, 0, 0xff}, unsigned long durationMS = 5000);

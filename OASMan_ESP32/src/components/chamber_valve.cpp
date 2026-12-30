@@ -20,14 +20,23 @@ ChamberValve::ChamberValve(InputType *pin)
     this->pin->digitalWrite(LOW);
 }
 
-#if SIX_VALVE_MANIFOLD_OPEN_TANK_VALVE_WHEN_COMPRESSOR_IS_RUNNING == true
-bool ChamberValve::hasAnyReferences() {
+// Caller must hold referenceMutex.
+bool ChamberValve::hasAnyReferencesLocked() {
     for (int i = 0; i < NUM_REFERENCES; i++) {
         if (references[i] != NULL) return true;
     }
     return false;
 }
-#endif
+
+bool ChamberValve::hasAnyReferences() {
+    while (xSemaphoreTake(referenceMutex, 1) != pdTRUE)
+    {
+        delay(1);
+    }
+    bool ret = hasAnyReferencesLocked();
+    xSemaphoreGive(referenceMutex);
+    return ret;
+}
 
 // returns if successful
 bool ChamberValve::checkAndAddReference(Solenoid *reference) {
@@ -122,7 +131,7 @@ void ChamberValve::setCompressorHold(bool hold)
     if (hold) {
         this->pin->digitalWrite(HIGH);
         this->bopen = true;
-    } else if (!hasAnyReferences()) {
+    } else if (!hasAnyReferencesLocked()) {
         this->pin->digitalWrite(LOW);
         this->bopen = false;
     }
@@ -134,6 +143,10 @@ bool ChamberValve::isOpen()
     return this->bopen;
 }
 
-void ChamberValve::preMarkSolenoidAsGoingToOpen(Solenoid *reference) {
-    checkAndAddReference(reference); // we don't care about the output here
+bool ChamberValve::preMarkSolenoidAsGoingToOpen(Solenoid *reference) {
+    return checkAndAddReference(reference); // caller must not open if the pre-mark failed
+}
+
+void ChamberValve::releasePreMarkedReference(Solenoid *reference) {
+    checkAndRemoveReference(reference); // releases a pre-mark when the solenoid is never opened
 }

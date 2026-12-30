@@ -1,4 +1,5 @@
 #include "util.h"
+#include "rest_queue.h"
 
 #ifdef HAS_ROTARY_ENCODER
 knob_handle_t g_knob_handle = nullptr;
@@ -140,17 +141,12 @@ void handleFunctionRunOnNextFrame()
 #pragma region bluetooth packets
 
 #define BTOASPACKETCOUNT 10
-struct PacketEntry
-{
-    bool taken;
-    BTOasPacket packet;
-};
-PacketEntry packets[BTOASPACKETCOUNT];
+static RestPacketRing<BTOASPACKETCOUNT, BTOAS_PACKET_SIZE> packets;
 static SemaphoreHandle_t restMutex;
 void setupRestSemaphore()
 {
     restMutex = xSemaphoreCreateMutex();
-    memset(packets, 0, sizeof(packets));
+    packets.clear();
 }
 void waitRestSemaphore()
 {
@@ -167,42 +163,30 @@ void giveRestSemaphore()
 void clearPackets()
 {
     waitRestSemaphore();
-    for (int i = 0; i < BTOASPACKETCOUNT; i++)
-    {
-        packets[i].taken = false;
-    }
+    packets.clear();
     giveRestSemaphore();
 }
 
 bool getBTRestPacketToSend(BTOasPacket *copyTo)
 {
-    bool ret = false;
     waitRestSemaphore();
-    for (int i = 0; i < BTOASPACKETCOUNT; i++)
-    {
-        if (packets[i].taken)
-        {
-            packets[i].taken = false;
-            memcpy(copyTo, &packets[i].packet, BTOAS_PACKET_SIZE);
-            ret = true;
-            break;
-        }
-    }
+    const bool ret = packets.popFront(copyTo);
     giveRestSemaphore();
     return ret;
 }
 void sendRestPacket(BTOasPacket *packet)
 {
     waitRestSemaphore();
-    for (int i = 0; i < BTOASPACKETCOUNT; i++)
-    {
-        if (!packets[i].taken)
-        {
-            packets[i].taken = true;
-            memcpy(&packets[i].packet, packet, BTOAS_PACKET_SIZE);
-            break;
-        }
-    }
+    if (!packets.pushBack(packet))
+        log_e("REST packet queue full, dropping cmd %i", (int)packet->cmd);
+    giveRestSemaphore();
+}
+// Retry a failed write without losing its place at the head of the queue.
+void requeueRestPacketFront(BTOasPacket *packet)
+{
+    waitRestSemaphore();
+    if (!packets.pushFront(packet))
+        log_e("REST packet queue full, dropping retry cmd %i", (int)packet->cmd);
     giveRestSemaphore();
 }
 
@@ -214,7 +198,8 @@ char dialogText[50];
 bool updateDialog = false;
 void showDialog(const char *text, lv_color_t color, unsigned long durationMS)
 {
-    strncpy(dialogText, text, sizeof(dialogText));
+    strncpy(dialogText, text, sizeof(dialogText) - 1);
+    dialogText[sizeof(dialogText) - 1] = '\0'; // strncpy does not terminate overlong text
     memcpy(&dialogColor, &color, sizeof(lv_color_t));
     dialogEndTime = millis() + durationMS;
     updateDialog = true;
@@ -276,7 +261,7 @@ SaveData _SaveData;
 void beginSaveData()
 {
     _SaveData.unitsMode.load("units", UNITS_MODE::PSI);
-    _SaveData.blePasskey.load("blePasskey", 202777);
+    _SaveData.blePasskey.load("blePasskey", BLE_PASSKEY); // was: 202777
     _SaveData.screenDimTimeM.load("screenDimTimeM", 3);
     _SaveData.updateMode.load("updateMode", false);
     _SaveData.wifiSSID.loadString("wifiSSID", "");
@@ -286,10 +271,10 @@ void beginSaveData()
     _SaveData.screenRotation.load("screenRotation", 0);
     _SaveData.autoRotate.load("autoRotate", true);
     _SaveData.wakeOnMovement.load("wakeOnMove", true);
-    // Theme colors - using default purple/lavender theme values
-    _SaveData.themeColorLight.load("themeColorLight", THEME_COLOR_OCEAN_BLUE_LIGHT);
-    _SaveData.themeColorDark.load("themeColorDark", THEME_COLOR_OCEAN_BLUE_DARK);
-    _SaveData.themeColorMedium.load("themeColorMedium", THEME_COLOR_OCEAN_BLUE_MEDIUM);
+    // Theme colors - using default purple/lavender theme values (OEM+ palette when drive UI is on)
+    _SaveData.themeColorLight.load("themeColorLight", ENABLE_DRIVE_UI ? 0x4C8DFF : THEME_COLOR_OCEAN_BLUE_LIGHT);
+    _SaveData.themeColorDark.load("themeColorDark", ENABLE_DRIVE_UI ? 0x0A0B0D : THEME_COLOR_OCEAN_BLUE_DARK);
+    _SaveData.themeColorMedium.load("themeColorMedium", ENABLE_DRIVE_UI ? 0x2A3038 : THEME_COLOR_OCEAN_BLUE_MEDIUM);
     _SaveData.swipeNavigation.load("swipeNav", false);
     _SaveData.showBattery.load("showBattery", true);
     _SaveData.presetButtonCount.load("presetBtnCount", MAX_PROFILE_COUNT);
@@ -301,7 +286,9 @@ createSaveFuncInt(screenDimTimeM, uint32_t);
 
 unsigned long getScreenDimTimeMs()
 {
-    const unsigned long configuredMs = 60UL * 1000UL * getscreenDimTimeM();
+    // The dim deadline is compared signed, so it must stay below 2^31 ms (about 24 days).
+    const uint32_t minutes = getscreenDimTimeM();
+    const unsigned long configuredMs = 60UL * 1000UL * (minutes > 35000U ? 35000U : minutes);
     return configuredMs < MIN_SCREEN_DIM_TIME_MS ? MIN_SCREEN_DIM_TIME_MS : configuredMs;
 }
 
@@ -441,7 +428,6 @@ static void kb_event_cb(lv_event_t *e)
         if (option != NULL)
         {
             defocus(option);
-            Serial.println(lv_textarea_get_text(option->rightHandObj));
             if (option->type == OptionType::KEYBOARD_INPUT_NUMBER)
             {
                 option->event_cb((void *)atoi(lv_textarea_get_text(option->rightHandObj)));
@@ -597,7 +583,16 @@ bool isKeyboardHidden()
 void onBLEConnectionCompleted()
 {
     sendConfigValuesPacket(false);   // sends a request of the manifold to send out the manifolds save data
+#if ENABLE_DRIVE_UI
+    // The drive screen's scale is built from all preset values (air out, Low, Medium, High).
+    for (int i = 0; i < MAX_PROFILE_COUNT; i++)
+    {
+        PresetPacket pkt(i, 0, 0, 0, 0);
+        sendRestPacket(&pkt);
+    }
+#else
     requestPreset();                 // sends a request of the manifold to send out the current presets values
+#endif
     sendUpdateStatusRequestPacket(); // sends a request of the manifold to send out the current update status
 }
 

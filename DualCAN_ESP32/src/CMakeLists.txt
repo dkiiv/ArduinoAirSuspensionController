@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "can_bus.c"
+        "ble_bridge.c"
+        "signal_decode.c"
+        "dbc_parser.c"
+        "car_profile.c"
+        "vehicle_state.c"
+    INCLUDE_DIRS
+        "."
+        "../../ESP32_SHARED_LIBS/src"
+    REQUIRES
+        driver
+        esp_timer
+        nvs_flash
+        spiffs
+        bt
+)

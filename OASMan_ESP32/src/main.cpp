@@ -9,6 +9,7 @@
 #include "bitmaps.h"
 #include "manifoldSaveData.h"
 #include "airSuspensionUtil.h"
+#include "stance.h"
 #include "tasks/tasks.h"
 #include <directdownload.h>
 
@@ -25,6 +26,8 @@ void setup()
     SPIFFS.begin(true);
 
     beginSaveData();
+
+    stanceSetup();
 
     // Check if in update mode and ignore everything else and just start the web server.
     if (getupdateMode())
@@ -96,9 +99,14 @@ void setup()
     {
         if (getriseOnStart() == true)
         {
+#if ENABLE_CAN_BRIDGE
+            // Deferred until stable vehicle-in-use / healthy CAN (never airs down while OFF).
+            requestRiseOnStart();
+#else
             // TODO: make base profile work (look in other spots in app for this)
             // readProfile(getbaseProfile());// TODO: add functionality for this in the controller
             loadProfileAirUp(RIDE_HEIGHT_PRESET_NUMBER);
+#endif
         }
     }
 #endif
@@ -113,6 +121,7 @@ void setup()
 void loop()
 {
     accessoryWireLoop();
+    riseOnStartLoop();
     ebrakeWireLoop();
     if (getinternalReboot() == true)
     {

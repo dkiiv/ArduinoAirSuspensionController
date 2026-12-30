@@ -1,0 +1,10 @@
+VERSION ""
+
+NS_ :
+BS_:
+BU_: ECU
+
+BO_ 100 Words: 8 ECU
+ SG_ Spd : 0|16@1+ (0.01,0) [0|300] "" ECU
+ SG_ G : 16|4@1+ (1,0) [0|15] "" ECU
+VAL_ 100 G 0 "SLEEP" 1 "ERROR" 2 "NOT_DEFINED" ;

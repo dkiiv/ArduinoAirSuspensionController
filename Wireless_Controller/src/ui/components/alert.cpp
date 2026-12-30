@@ -19,7 +19,7 @@
 #define ACCENT_BAR_WIDTH scaledX(4)
 
 // Global alert state - shared across all screens
-GlobalAlertState globalAlertState = {"", {0}, false, false, NULL};
+GlobalAlertState globalAlertState = {"", {0}, false, false, NULL, 0};
 
 void globalAlertSetActive(const char *message, lv_color_t color, void *originScreen)
 {
@@ -42,6 +42,7 @@ void globalAlertClear()
     globalAlertState.hasActiveAlert = false;
     globalAlertState.isDismissed = false;
     globalAlertState.originScreen = NULL;
+    globalAlertState.expiry = 0;
 }
 
 bool isGlobalAlertActive()
@@ -102,6 +103,8 @@ Alert::Alert(Scr *scr)
     lv_obj_set_style_pad_bottom(this->container, TOAST_PADDING_Y, LV_PART_MAIN);
 
     lv_obj_remove_flag(this->container, LV_OBJ_FLAG_SCROLLABLE);
+    // Let touches pass through to the controls underneath; the X button stays clickable.
+    lv_obj_remove_flag(this->container, LV_OBJ_FLAG_CLICKABLE);
 
     // ============================================
     // ACCENT COLOR BAR (left side indicator)
@@ -115,6 +118,7 @@ Alert::Alert(Scr *scr)
     lv_obj_set_style_bg_color(accentBar, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);
     lv_obj_set_style_radius(accentBar, scaledX(2), LV_PART_MAIN);
     lv_obj_remove_flag(accentBar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(accentBar, LV_OBJ_FLAG_CLICKABLE);
     // Store reference to update color later
     lv_obj_set_user_data(this->container, accentBar);
 
@@ -182,6 +186,7 @@ void Alert::syncFromGlobal()
         this->lastColor = globalAlertState.currentColor;
         strncpy(this->lastMessage, globalAlertState.currentMessage, sizeof(this->lastMessage) - 1);
         this->lastMessage[sizeof(this->lastMessage) - 1] = '\0';
+        this->expiry = globalAlertState.expiry;
 
         // Always hide the toast on screen switch
         this->dismissed = true;
@@ -191,13 +196,14 @@ void Alert::syncFromGlobal()
     {
         // No active alert
         this->dismissed = false;
+        this->expiry = 0;
         lv_obj_add_flag(this->container, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
 void Alert::loop()
 {
-    if (millis() > expiry && !dismissed)
+    if ((int32_t)(millis() - expiry) > 0 && !dismissed)
     {
         if (!lv_obj_has_flag(this->container, LV_OBJ_FLAG_HIDDEN))
         {
@@ -212,19 +218,19 @@ void Alert::loop()
 
 void Alert::show(lv_color_t accentColor, char *text, unsigned long expiry)
 {
-    // Check if this is the same message that's already in global state
-    if (globalAlertState.hasActiveAlert && strcmp(globalAlertState.currentMessage, text) == 0)
+    const bool sameMessage = globalAlertState.hasActiveAlert && strcmp(globalAlertState.currentMessage, text) == 0;
+    // Use the shared expiry so a message dismissed on any screen stays hidden until its
+    // original deadline; re-sent copies neither flicker nor extend it.
+    const bool withinExpiry = sameMessage && (int32_t)(millis() - globalAlertState.expiry) <= 0;
+    if (withinExpiry)
     {
-        // Same message - don't re-show, just maintain current state
-        // Update local data
         this->lastColor = accentColor;
         strncpy(this->lastMessage, text, sizeof(this->lastMessage) - 1);
         this->lastMessage[sizeof(this->lastMessage) - 1] = '\0';
         return;
     }
 
-    // New/different message - reset everything and show the toast
-    globalAlertSetActive(text, accentColor, this->parentScr);
+    // New message, or the previous identical one has expired: show it.
     showForced(accentColor, text, expiry);
 }
 
@@ -234,6 +240,7 @@ void Alert::showForced(lv_color_t accentColor, char *text, unsigned long expiry)
     this->dismissed = false;
     // Update global state for this forced show
     globalAlertSetActive(text, accentColor, this->parentScr);
+    globalAlertState.expiry = expiry;
     this->lastColor = accentColor;
     strncpy(this->lastMessage, text, sizeof(this->lastMessage) - 1);
     this->lastMessage[sizeof(this->lastMessage) - 1] = '\0';

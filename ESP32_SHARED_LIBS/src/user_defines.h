@@ -85,10 +85,29 @@
 
 // pass key is 6 digits, add zeros to the beginning of it to make it 6 in total
 // For example, if your pass is 2027 please type 002027
+// CAN-bridge/Tesla branch uses 202778 (matches origin/tesla); upstream PR default is 202777.
 #define BLE_PASSKEY 202778
 
 /* turns on/off some test features for debug use. Best left false */
 #define TEST_MODE false
+
+// Optional CAN bridge (ESP32-DualCAN): bridge role, vehicle-on/in-use gating, height-hold,
+// deferred riseOnStart. 0 disables those paths; 1 enables them (Tesla branch; upstream default 0).
+#define ENABLE_CAN_BRIDGE 1
+
+// State-based drive screen (design C): three height keys + gear/speed action button; needs CAN
+// bridge vehicle status and manifold stance. 0 = legacy Home/Presets/Settings screens.
+#define ENABLE_DRIVE_UI 1
+
+/* Height-mode valve response guard (Wheel::goalRoutine): closes a valve open HEIGHT_VALVE_GUARD_MS
+   without HEIGHT_VALVE_GUARD_MIN_DELTA % movement; latches a fault only on wrong-way motion or air
+   flow (no-flow = stop, no latch/undo); fill lift grace HEIGHT_VALVE_GUARD_LIFT_MS. 0 disables the
+   latch/undo/trip paths (fine stall guard still applies); tune on-car. */
+#define HEIGHT_VALVE_GUARD_MS 500
+#define HEIGHT_VALVE_GUARD_LIFT_MS 3000 // a fill starting at/below max(minRide,10%) may take this long to lift off
+#define HEIGHT_VALVE_GUARD_MIN_DELTA 0.15f
+#define HEIGHT_VALVE_GUARD_MIN_PRESSURE_DELTA 1.0f // psi moved in expected direction = air flowed despite no height response
+#define HEIGHT_SENSOR_FAULT_CLEAR_DELTA 1.0f // height % reading change that clears a latched fault
 
 /* LCD screen definitions */
 #define SCREEN_ENABLED true

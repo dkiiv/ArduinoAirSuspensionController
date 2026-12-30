@@ -1,0 +1,29 @@
+VERSION ""
+
+; Extract from comma.ai opendbc opendbc/dbc/tesla_model3_party.dbc (MIT, (c) comma.ai),
+; trimmed to the signals and VAL_ tables used by the shipped Tesla Model 3 / Y profile:
+;   280 DI_systemStatus (DI_gear)
+;   599 DI_speed (DI_vehicleSpeed)
+;   297 SCCM_steeringAngleSensor (SCCM_steeringAngle, validity, status)
+; Retained signal definitions and VAL_ rows (bit positions, scaling, offsets, limits,
+; value names) are unchanged from upstream; unused NS_/SG_ rows were removed.
+
+BS_:
+
+BU_: CH DIPF DIPR ETH FC HVI HVS PARTY SDCV VEH VIRT
+
+BO_ 280 DI_systemStatus: 8 PARTY
+ SG_ DI_gear : 21|3@1+ (1,0) [0|7] ""  park
+
+BO_ 599 DI_speed: 8 PARTY
+ SG_ DI_vehicleSpeed : 12|12@1+ (0.08,-40) [-40|285] "kph"  park
+
+BO_ 297 SCCM_steeringAngleSensor: 8 PARTY
+ SG_ SCCM_steeringAngleValidity : 30|2@1+ (1,0) [0|3] ""  park
+ SG_ SCCM_steeringAngle : 16|14@1+ (0.1,-819.2) [-819.2|819] "deg"  epas3s
+ SG_ SCCM_steeringAngleSensorStatus : 14|2@1+ (1,0) [0|3] ""  epas3s
+
+VAL_ 280 DI_gear 1 "DI_GEAR_P" 0 "DI_GEAR_INVALID" 7 "DI_GEAR_SNA" 2 "DI_GEAR_R" 3 "DI_GEAR_N" 4 "DI_GEAR_D" ;
+VAL_ 599 DI_vehicleSpeed 4095 "SNA" ;
+VAL_ 297 SCCM_steeringAngleValidity 3 "SNA" 2 "INIT" 0 "INVALID" 1 "VALID" ;
+VAL_ 297 SCCM_steeringAngleSensorStatus 0 "OK" 1 "INIT" 2 "ERROR" 3 "ERROR_INIT" ;

@@ -13,12 +13,16 @@
 #include "components/alert.h"
 #include "components/navbar.h"
 #include "components/statusbar.h"
+#if ENABLE_DRIVE_UI
+#include "screens/ui_scrDrive.h"
+#endif
 
 LV_IMG_DECLARE(oasman_splash);
 
 SCREEN currentScreen = SCREEN_NONE;
 static lv_obj_t* mainScreen = nullptr;
 
+#if !ENABLE_DRIVE_UI
 // Tab change callback - updates currentScreen and currentScr
 static void onTabChanged(uint32_t tabIndex) {
     SCREEN newScreen = (SCREEN)(tabIndex + 1);  // SCREEN_HOME = 1
@@ -35,9 +39,98 @@ static void onTabChanged(uint32_t tabIndex) {
     // Run one screen loop of the new screen to update things like the alert
     screenLoop();
 }
+#endif
+
+#if ENABLE_DRIVE_UI
+static lv_obj_t *driveScreen = nullptr;
+static lv_obj_t *settingsScreen = nullptr;
+static lv_obj_t *manualScreen = nullptr;
+static lv_obj_t *createScreen()
+{
+    lv_obj_t *s = lv_obj_create(NULL);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(s, 0, 0);
+    lv_obj_set_style_pad_all(s, 0, 0);
+    lv_obj_set_style_bg_color(s, lv_color_hex(0x0A0B0D), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    return s;
+}
+// Build the drive screen and the Settings screen (the legacy settings page, full screen, with a
+// Back button added here). Loads the drive screen.
+static void uiEnsureScreens()
+{
+    driveScreen = createScreen();
+    scrDrive.init(driveScreen);
+    settingsScreen = createScreen();
+    scrSettings.init(settingsScreen);
+    // Back to the drive screen. Row geometry shared with the section dropdown in
+    // ui_scrSettings.cpp and with harness.cpp (WASM): left third of the top row.
+    const SettingsTopRowGeometry row = settingsTopRowGeometry(getScreenWidth());
+    lv_obj_t *back = lv_obj_create(settingsScreen);
+    lv_obj_remove_style_all(back);
+    lv_obj_set_size(back, row.backW, row.h);
+    lv_obj_set_pos(back, row.x, row.y);
+    lv_obj_set_style_bg_color(back, lv_color_hex(0x16181B), 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(back, lv_color_hex(0x24272B), 0);
+    lv_obj_set_style_border_width(back, 1, 0);
+    lv_obj_set_style_radius(back, row.h / 2, 0);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(back, [](lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) uiOpenDrive(); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *bl = lv_label_create(back);
+    lv_obj_set_style_text_font(bl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(bl, lv_color_hex(0xF4F6F7), 0);
+    lv_label_set_text(bl, LV_SYMBOL_LEFT);
+    lv_obj_center(bl);
+    lv_obj_move_foreground(back);
+    // Manual control: restyled six-pill screen (own Back pill, same OEM+ theme).
+    manualScreen = createScreen();
+    scrManual.init(manualScreen);
+    lv_screen_load(driveScreen);
+}
+void uiOpenSettings()
+{
+    if (!settingsScreen) return;
+    closeValves(); // never leave a held solenoid open while Settings is active
+    lv_screen_load(settingsScreen);
+    currentScreen = SCREEN_SETTINGS;
+    currentScr = &scrSettings;
+}
+void uiOpenManual()
+{
+    if (!manualScreen) return;
+    lv_screen_load(manualScreen);
+    currentScreen = SCREEN_PRESETS; // the manual screen replaces the old Home/Presets navigation
+    currentScr = &scrManual;
+}
+void uiOpenDrive()
+{
+    if (!driveScreen) return;
+    lv_screen_load(driveScreen);
+    currentScreen = SCREEN_HOME;
+    currentScr = &scrDrive;
+}
+#endif
 
 void ui_init(void)
 {
+#if ENABLE_DRIVE_UI
+    lv_obj_t *tempScr = lv_screen_active();
+    lv_display_t *dispp = lv_display_get_default();
+    lv_theme_t *theme = lv_theme_default_init(dispp, lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_RED),
+                                              false, LV_FONT_DEFAULT);
+    lv_display_set_theme(dispp, theme);
+    (void)mainScreen; // legacy tabview screen is not built when the drive UI is on
+    uiEnsureScreens();
+    screens[0] = &scrDrive;
+    screens[1] = &scrDrive;
+    screens[2] = &scrSettings;
+    currentScreen = SCREEN_HOME;
+    currentScr = &scrDrive;
+    if (tempScr != nullptr && tempScr != driveScreen)
+        lv_obj_del(tempScr);
+    return;
+#else
     // Get reference to temporary screen from board_drivers_init (if any)
     lv_obj_t *tempScr = lv_screen_active();
 
@@ -90,10 +183,50 @@ void ui_init(void)
     if (tempScr != nullptr && tempScr != mainScreen) {
         lv_obj_del(tempScr);
     }
+#endif
 }
 
 void ui_reinit(void)
 {
+#if ENABLE_DRIVE_UI
+    {
+        static bool busy = false;
+        if (busy) return;
+        busy = true;
+        log_i("ui_reinit: rebuilding drive screen at rotation %u", (unsigned)getscreenRotation());
+        set_brightness(0);
+        delay(10);
+        lv_obj_t *splashScr = applyRotationAndShowSplashScreen();
+        const SCREEN prevScreen = currentScreen;
+        currentScreen = SCREEN_NONE;
+        currentScr = nullptr;
+        scrDrive.cleanup();
+        scrSettings.cleanup();
+        scrManual.cleanup();
+        if (driveScreen) { lv_obj_del(driveScreen); driveScreen = nullptr; }
+        if (settingsScreen) { lv_obj_del(settingsScreen); settingsScreen = nullptr; }
+        if (manualScreen) { lv_obj_del(manualScreen); manualScreen = nullptr; }
+        uiEnsureScreens();
+        screens[0] = &scrDrive;
+        screens[1] = &scrDrive;
+        screens[2] = &scrSettings;
+        currentScreen = SCREEN_HOME;
+        currentScr = &scrDrive;
+        // Restore the screen the user was on (Drive / Manual / Settings) after the rebuild.
+        // Manual is SCREEN_PRESETS; Settings keeps its selected page via saved_page_index.
+        if (prevScreen == SCREEN_SETTINGS)
+            uiOpenSettings();
+        else if (prevScreen == SCREEN_PRESETS)
+            uiOpenManual();
+        else
+            uiOpenDrive();
+        if (splashScr && splashScr != lv_screen_active())
+            lv_obj_del(splashScr);
+        set_brightness(getBrightnessFloat());
+        busy = false;
+        return;
+    }
+#else
     // ui_reinit() is reachable from inside itself: changeScreen() below calls the navbar's
     // change callback, which runs screenLoop() -> Scr::loop() -> handleFunctionRunOnNextFrame().
     // Anything that queues a runNextFrame(reinitializeScreens) while the screen is being rebuilt
@@ -185,10 +318,19 @@ void ui_reinit(void)
 
     log_i("ui_reinit: done");
     reinitInProgress = false;
+#endif
 }
 
 void changeScreen(SCREEN screen, bool animate)
 {
+#if ENABLE_DRIVE_UI
+    (void)animate;
+    if (screen == SCREEN_SETTINGS)
+        uiOpenSettings();
+    else
+        uiOpenDrive();
+    return;
+#else
     if (currentScreen == screen)
     {
         return;
@@ -212,6 +354,7 @@ void changeScreen(SCREEN screen, bool animate)
 
     // Set the active tab - this will trigger the callback
     globalNavbar.setActiveTab(tabIndex, animate);
+#endif
 }
 
 void safetyModeMsgBoxCheck()
@@ -237,6 +380,16 @@ void safetyModeMsgBoxCheck()
 
 void screenLoop()
 {
+#if ENABLE_DRIVE_UI
+    if (lv_screen_active() == settingsScreen)
+        scrSettings.loop();
+    else if (lv_screen_active() == manualScreen)
+        scrManual.loop();
+    else
+        scrDrive.loop();
+    resetTouchInputFrame();
+    return;
+#else
     // Update statusbar (battery, alerts)
     globalStatusbar.update();
 
@@ -256,6 +409,7 @@ void screenLoop()
     }
 
     resetTouchInputFrame();
+#endif
 }
 
 #endif /* !SCREEN_MODE_CIRCLE */

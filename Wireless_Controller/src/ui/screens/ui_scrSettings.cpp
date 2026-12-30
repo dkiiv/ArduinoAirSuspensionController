@@ -16,6 +16,14 @@
 
 ScrSettings scrSettings(false);
 
+// Clamp keyboard/slider input to the width of the config field it is stored in.
+template <typename T>
+static T clampSetting(int32_t v)
+{
+    const int32_t maxValue = (T)-1;
+    return (T)(v < 0 ? 0 : (v > maxValue ? maxValue : v));
+}
+
 lv_obj_t *ScrSettings::addSettingsPage(lv_obj_t *pages_container, bool hiddenInitially)
 {
     if (this->settingsPageCount >= kSettingsMaxPages) {
@@ -41,11 +49,12 @@ void alertValueUpdated()
 const char *test = "";
 extern bool isConnectedToManifold();
 
-// Right-align the SSID dropdown's open list to the dropdown's right edge and clamp its width
-// to the screen, so long network names don't run off the right side. LVGL opens the list
-// left-aligned (LV_ALIGN_OUT_BOTTOM_LEFT) with a content-wide list, which overflows for long
-// SSIDs; call this right after the list opens to fix it.
-static void alignWifiSsidList(lv_obj_t *dropdown)
+// Right-align a dropdown's open list to the dropdown's right edge and clamp its width to the
+// screen, so long labels/network names don't run off the right side. LVGL opens the list
+// left-aligned with a content-wide list; call this right after it opens. keepOpenDirection
+// preserves whether LVGL dropped the list up or down (compare absolute coords, since the list is
+// parented to the screen but the dropdown is not); otherwise align below the dropdown.
+static void alignDropdownList(lv_obj_t *dropdown, int margin, bool keepOpenDirection)
 {
     lv_obj_t *list = lv_dropdown_get_list(dropdown);
     if (!list)
@@ -53,7 +62,6 @@ static void alignWifiSsidList(lv_obj_t *dropdown)
 
     lv_obj_update_layout(list);
 
-    const int margin = scaledX(10);
     const int maxW = getScreenWidth() - margin * 2;
     int w = lv_obj_get_width(list);
     if (w > maxW)
@@ -63,13 +71,14 @@ static void alignWifiSsidList(lv_obj_t *dropdown)
         w = ddW;
     lv_obj_set_width(list, w);
 
-    // Preserve whether LVGL decided to drop the list up or down (compare absolute coords,
-    // since the list is parented to the screen but the dropdown is not).
-    lv_area_t listCoords, ddCoords;
-    lv_obj_get_coords(list, &listCoords);
-    lv_obj_get_coords(dropdown, &ddCoords);
-    const bool openedUp = listCoords.y1 < ddCoords.y1;
-    lv_obj_align_to(list, dropdown, openedUp ? LV_ALIGN_OUT_TOP_RIGHT : LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 0);
+    lv_align_t align = LV_ALIGN_OUT_BOTTOM_RIGHT;
+    if (keepOpenDirection) {
+        lv_area_t listCoords, ddCoords;
+        lv_obj_get_coords(list, &listCoords);
+        lv_obj_get_coords(dropdown, &ddCoords);
+        align = listCoords.y1 < ddCoords.y1 ? LV_ALIGN_OUT_TOP_RIGHT : LV_ALIGN_OUT_BOTTOM_RIGHT;
+    }
+    lv_obj_align_to(list, dropdown, align, 0, 0);
 }
 
 // Current page tracking
@@ -286,11 +295,14 @@ void styleSettingsSectionDropdown(lv_obj_t *dd)
     lv_obj_set_style_pad_top(dd, 8, LV_PART_MAIN);
     lv_obj_set_style_pad_bottom(dd, 8, LV_PART_MAIN);
 #else
-    lv_obj_set_style_text_font(dd, getScaledFont(20), LV_PART_MAIN);
-    lv_obj_set_style_pad_left(dd, 14, LV_PART_MAIN);
-    lv_obj_set_style_pad_right(dd, 14, LV_PART_MAIN);
-    lv_obj_set_style_pad_top(dd, 10, LV_PART_MAIN);
-    lv_obj_set_style_pad_bottom(dd, 10, LV_PART_MAIN);
+    // Fits the 2/3-width top-row dropdown in portrait: 16 pt (18 px on ws3p5) lets the longest
+    // section name ("Game Controller") sit clear of the arrow, and 8 px vertical pad + line +
+    // border fits the shared 44 px row height.
+    lv_obj_set_style_text_font(dd, getScaledFont(16), LV_PART_MAIN);
+    lv_obj_set_style_pad_left(dd, 12, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(dd, 12, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(dd, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(dd, 8, LV_PART_MAIN);
 #endif
 
     lv_obj_set_style_text_color(dd, lv_color_hex(0xC9D0D8), LV_PART_INDICATOR);
@@ -317,10 +329,16 @@ void ScrSettings::init(lv_obj_t *parent)
     const int containerW = scrW - 40;
     const int menuBarHeight = 46;
 #else
-    const int topInset = STATUSBAR_HEIGHT;
-    const int usableH = scrH - NAVBAR_HEIGHT - STATUSBAR_HEIGHT;
+    // Drive UI is full screen (no statusbar); the top row sits at y=6 like the Back pill.
+    // Shared geometry: ui.cpp / harness.cpp place Back in the left third with the same numbers.
+    // The drive UI is full screen — it draws no navbar or statusbar — so the settings pages get
+    // the whole screen height. (Subtracting NAVBAR_HEIGHT / STATUSBAR_HEIGHT here reserved the
+    // legacy chrome and left a dead black band at the bottom of every settings page.)
+    const SettingsTopRowGeometry topRow = settingsTopRowGeometry(scrW);
+    const int topInset = 0;
+    const int usableH = scrH;
     const int containerW = scrW;
-    const int menuBarHeight = scaledY(54);
+    const int menuBarHeight = topRow.y + topRow.h + topRow.x;
 #endif
 
     menu_container = lv_obj_create(this->scr);
@@ -344,7 +362,12 @@ void ScrSettings::init(lv_obj_t *parent)
     lv_obj_set_style_pad_ver(menu_bar, 2, 0);
 #else
     lv_obj_set_flex_align(menu_bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_all(menu_bar, 6, 0);
+    // The Back pill lives on the screen at topRow.x..topRow.x+backW; the menu bar only holds the
+    // dropdown, so pad it into the right two thirds of the same row (same y and height).
+    lv_obj_set_style_pad_left(menu_bar, topRow.dropdownX, 0);
+    lv_obj_set_style_pad_right(menu_bar, topRow.x, 0);
+    lv_obj_set_style_pad_top(menu_bar, topRow.y, 0);
+    lv_obj_set_style_pad_bottom(menu_bar, topRow.x, 0);
 #endif
     lv_obj_clear_flag(menu_bar, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -355,13 +378,18 @@ void ScrSettings::init(lv_obj_t *parent)
     lv_obj_set_width(dropdown, scrW - 100);
     lv_obj_set_height(dropdown, 40);
 #else
-    lv_obj_set_width(dropdown, scrW - scaledX(12));
-    lv_obj_set_height(dropdown, scaledY(44));
+    lv_obj_set_width(dropdown, topRow.dropdownW);
+    lv_obj_set_height(dropdown, topRow.h);
 #endif
     styleSettingsSectionDropdown(dropdown);
 
     lv_obj_add_event_cb(dropdown, section_dropdown_event_cb, LV_EVENT_VALUE_CHANGED, this);
     lv_obj_add_event_cb(dropdown, section_dropdown_event_cb, LV_EVENT_READY, this);
+    lv_obj_add_event_cb(dropdown, [](lv_event_t *e) {
+        lv_obj_t *dd = lv_event_get_target_obj(e);
+        if (lv_dropdown_is_open(dd))
+            alignDropdownList(dd, 6, false);
+    }, LV_EVENT_RELEASED, this);
 
     lv_obj_t *pages_container = lv_obj_create(menu_container);
     lv_obj_remove_style_all(pages_container);
@@ -372,6 +400,7 @@ void ScrSettings::init(lv_obj_t *parent)
     lv_obj_set_flex_flow(pages_container, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollbar_mode(pages_container, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_scroll_dir(pages_container, LV_DIR_VER);
+    lv_obj_set_style_pad_bottom(pages_container, topRow.x, 0); // keep the last row off the screen edge
 
     this->settingsPageCount = 0;
     for (int i = 0; i < kSettingsMaxPages; i++) {
@@ -655,20 +684,14 @@ void ScrSettings::init(lv_obj_t *parent)
 
     this->ui_auxPulseDuration = new Option(aux_page, OptionType::KEYBOARD_INPUT_NUMBER, "Pulse duration", {.INT = 0}, [](void *data)
     {
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        util_configValues._auxillaryOutputConfig()->time = (uint8_t)v;
+        util_configValues._auxillaryOutputConfig()->time = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
 
     this->ui_auxIntervalCycles = new Option(aux_page, OptionType::KEYBOARD_INPUT_NUMBER, "Interval (cycles)", {.INT = 0}, [](void *data)
     {
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        util_configValues._auxillaryOutputConfig()->interval = (uint8_t)v;
+        util_configValues._auxillaryOutputConfig()->interval = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -835,7 +858,7 @@ void ScrSettings::init(lv_obj_t *parent)
         applyThemePreset((ThemePreset)presetId);
         runNextFrame([]() { reinitializeScreens(); });
     };
-    this->ui_themePreset = new RadioOption(screen_settings_page, themePresetText, 4, themePresetCB, getCurrentThemePreset() >= 0 ? getCurrentThemePreset() : 0);
+    this->ui_themePreset = new RadioOption(screen_settings_page, themePresetText, 4, themePresetCB, getCurrentThemePreset());
 
     // Custom color picker button
     allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Custom Color Picker", {.STRING = ""}, [](void *data) {
@@ -843,7 +866,7 @@ void ScrSettings::init(lv_obj_t *parent)
     }));
 
     #ifndef SCREEN_MODE_CIRCLE
-    new Option(screen_settings_page, OptionType::BUTTON, "Upload custom car (USB)", {.STRING = test}, [](void *data)
+    allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Upload custom car (USB)", {.STRING = test}, [](void *data)
     {
         currentScr->showMsgBox("Upload custom car images?",
             "Wait on this screen and open the OAS-Man Car Creator web tool (oasman.dev/controllerCarCreator) in your browser and follow the instructions on the final step there. Click 'Start' when it says to.",
@@ -856,9 +879,9 @@ void ScrSettings::init(lv_obj_t *parent)
                 ESP.restart();
             },
             []() -> void {}, false);
-    });
+    }));
 
-    new Option(screen_settings_page, OptionType::BUTTON, "Clear custom car images", {.STRING = test}, [](void *data)
+    allOptions.push_back(new Option(screen_settings_page, OptionType::BUTTON, "Clear custom car images", {.STRING = test}, [](void *data)
     {
         currentScr->showMsgBox("Clear custom car?",
             "This removes USB-uploaded car and wheel images from flash. Default preset graphics will be used after reboot.",
@@ -873,7 +896,7 @@ void ScrSettings::init(lv_obj_t *parent)
                 });
             },
             []() -> void {}, false);
-    });
+    }));
 #endif
 
     // --- Config page ---
@@ -882,22 +905,30 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config1 = new Option(config_page, OptionType::SLIDER, "Bag Max PSI", {.INT = 200}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._bagMaxPressure() = (uint32_t)data;
+        *util_configValues._bagMaxPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
-    ((Option *)this->ui_config1)->setSliderParams(1, 256, true, LV_EVENT_RELEASED);
+    ((Option *)this->ui_config1)->setSliderParams(1, 255, true, LV_EVENT_RELEASED);
 
     allOptions.push_back(new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bluetooth Passkey (6 digits)", {.INT = (int)getblePasskey()}, [](void *data)
     {
         log_i("Pressed %i", (data));
-        setblePasskey((uint32_t)data);
-        if (isConnectedToManifold()) {
-            AuthPacket pkt(getblePasskey(), AuthResult::AUTHRESULT_UPDATEKEY);
-            sendRestPacket(&pkt);
-        } else {
-            authblacklist.clear();
+        const uint32_t newPasskey = (uint32_t)(uintptr_t)data;
+        if (newPasskey < 1u || newPasskey > 999999u)
+        {
+            showDialog("Passkey must be 1-999999", lv_color_hex(0xFF0000));
+            return;
         }
+        if (isConnectedToManifold())
+        {
+            // Committed only when the manifold accepts UPDATEKEY; ble_loop shows the dialog.
+            requestPasskeyChange(newPasskey);
+            return;
+        }
+        // Offline (or correcting a mismatch): store locally, applied on next connect.
+        setblePasskey(newPasskey);
+        authblacklist.clear();
         alertValueUpdated();
     }));
 
@@ -912,7 +943,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config3 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor On PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._compressorOnPSI() = (uint32_t)data;
+        *util_configValues._compressorOnPSI() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -920,7 +951,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config4 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor Off PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._compressorOffPSI() = (uint32_t)data;
+        *util_configValues._compressorOffPSI() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -928,10 +959,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config9 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Compressor Crank Offset (Seconds)", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        uint32_t v = (uint32_t)data;
-        if (v > 255U)
-            v = 255U;
-        *util_configValues._compressorCrankOffset() = (uint8_t)v;
+        *util_configValues._compressorCrankOffset() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -939,7 +967,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config5 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Pressure Sensor Rating PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._pressureSensorMax() = (uint32_t)data;
+        *util_configValues._pressureSensorMax() = clampSetting<uint16_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -947,7 +975,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config7 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bag Stretch Below PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._AirUpBagStretchTriggerBelowPressure() = (uint32_t)data;
+        *util_configValues._AirUpBagStretchTriggerBelowPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -955,7 +983,7 @@ void ScrSettings::init(lv_obj_t *parent)
     this->ui_config8 = new Option(config_page, OptionType::KEYBOARD_INPUT_NUMBER, "Bag Stretch PSI", {.INT = 0}, [](void *data)
     {
         log_i("Pressed %i", ((uint32_t)data));
-        *util_configValues._AirUpBagStretchPressure() = (uint32_t)data;
+        *util_configValues._AirUpBagStretchPressure() = clampSetting<uint8_t>((uint32_t)(uintptr_t)data);
         sendConfigValuesPacket(true);
         alertValueUpdated();
     });
@@ -963,7 +991,7 @@ void ScrSettings::init(lv_obj_t *parent)
     // --- Wifi / Update page ---
     lv_obj_t *wifi_update_page = this->addSettingsPage(pages_container, true);
 
-    char buf[50];
+    char buf[64]; // full WPA2 passphrase (max 63 chars) plus terminator
 
     // SSID selection is a dropdown that scans for nearby networks when opened.
     // The first option is always the currently saved SSID (so the closed value stays put when
@@ -1013,7 +1041,7 @@ void ScrSettings::init(lv_obj_t *parent)
     {
         lv_obj_t *dd = lv_event_get_target_obj(e);
         if (lv_dropdown_is_open(dd))
-            alignWifiSsidList(dd);
+            alignDropdownList(dd, scaledX(10), true);
     }, LV_EVENT_RELEASED, this);
 
     // Kick off an async WiFi scan when the dropdown is opened.
@@ -1028,19 +1056,20 @@ void ScrSettings::init(lv_obj_t *parent)
         WiFi.scanNetworks(true /* async */, false /* show hidden */);
     }, LV_EVENT_CLICKED, this);
 
-    strncpy(buf, getwifiPassword().c_str(), sizeof(buf));
+    strncpy(buf, getwifiPassword().c_str(), sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
     OptionValue wifiOptionValue;
     wifiOptionValue.STRING = buf;
 
     Option *pass = new Option(wifi_update_page, OptionType::KEYBOARD_INPUT_TEXT, "PASS", wifiOptionValue, [](void *data)
     {
-        log_i("Typed %s", ((char *)data));
         setwifiPassword(((char *)data));
         alertValueUpdated();
         ((ScrSettings *)currentScr)->updateUpdateButtonVisbility();
     });
     allOptions.push_back(pass);
 
+    lv_textarea_set_max_length(pass->rightHandObj, 63); // WPA2 passphrase maximum
     lv_textarea_set_password_mode(pass->rightHandObj, true);
     lv_textarea_set_password_show_time(pass->rightHandObj, 10000);
 
@@ -1147,7 +1176,28 @@ void ScrSettings::loop()
     if (this->wifiScanInProgress)
     {
         int n = WiFi.scanComplete();
-        if (n >= 0)
+        if (n == WIFI_SCAN_FAILED)
+        {
+            // The async scan failed: end it so the user can start another, and say so.
+            this->wifiScanInProgress = false;
+            WiFi.scanDelete();
+            WiFi.mode(WIFI_OFF);
+            const String saved = getwifiSSID();
+            this->scannedSSIDs.clear();
+            this->scannedSSIDs.push_back(saved);
+            String opts = saved.length() > 0 ? saved : String("Select network");
+            opts += "\nScan failed";
+            lv_dropdown_set_options(this->ui_wifiSSID->rightHandObj, opts.c_str());
+            lv_dropdown_set_selected(this->ui_wifiSSID->rightHandObj, 0);
+            if (lv_dropdown_is_open(this->ui_wifiSSID->rightHandObj))
+            {
+                lv_dropdown_close(this->ui_wifiSSID->rightHandObj);
+                lv_dropdown_open(this->ui_wifiSSID->rightHandObj);
+                alignDropdownList(this->ui_wifiSSID->rightHandObj, scaledX(10), true);
+            }
+            showDialog("WiFi scan failed", lv_color_hex(0xFF0000));
+        }
+        else if (n >= 0)
         {
             this->wifiScanInProgress = false;
             this->scannedSSIDs.clear();
@@ -1201,7 +1251,7 @@ void ScrSettings::loop()
             {
                 lv_dropdown_close(this->ui_wifiSSID->rightHandObj);
                 lv_dropdown_open(this->ui_wifiSSID->rightHandObj);
-                alignWifiSsidList(this->ui_wifiSSID->rightHandObj);
+                alignDropdownList(this->ui_wifiSSID->rightHandObj, scaledX(10), true);
             }
 
             WiFi.scanDelete();

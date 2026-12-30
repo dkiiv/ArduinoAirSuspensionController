@@ -39,6 +39,7 @@ public:
     bool isOn();
     bool isWaitingOnCrankOffset();
     void enableDisableOverride(bool enable);
+    void pauseForVent(uint32_t ms); // temporarily pause the compressor so exhaust can open (six-valve)
     void updateFreezeTimer(unsigned long curTime);
     Solenoid *getOverrideSolenoid();
 };

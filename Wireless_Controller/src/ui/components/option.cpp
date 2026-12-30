@@ -33,6 +33,9 @@ void createStyle()
 #else
         lv_style_set_text_font(&headerStyle, getScaledFont(20));
 #endif
+#if ENABLE_DRIVE_UI
+        lv_style_set_text_color(&headerStyle, lv_color_hex(0xA0A6AC)); // section headers: quiet grey
+#endif
         styleCreated = true;
     }
 }
@@ -288,6 +291,11 @@ Option::Option(lv_obj_t *parent, OptionType type, const char *text, OptionValue 
         lv_obj_t *btntext = lv_label_create(this->text);
         lv_label_set_text(btntext, text);
         lv_obj_set_style_text_font(btntext, getScaledFont(16), 0);
+#if ENABLE_DRIVE_UI
+        lv_obj_set_style_text_color(btntext, lv_color_hex(0xF4F6F7), 0);
+        lv_obj_set_style_radius(this->text, 12, LV_PART_MAIN);
+        lv_obj_set_style_border_width(this->text, 1, LV_PART_MAIN);
+#endif
 
         // Scale the button's own touch size (LVGL's default button padding is fixed/small).
         lv_obj_set_style_pad_top(this->text, scaledY(8), LV_PART_MAIN);
@@ -296,12 +304,11 @@ Option::Option(lv_obj_t *parent, OptionType type, const char *text, OptionValue 
         lv_obj_set_style_pad_right(this->text, scaledX(16), LV_PART_MAIN);
         lv_obj_set_align(this->text, LV_ALIGN_LEFT_MID);
 
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);    // bg
-        lv_obj_set_style_border_color(this->text, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN); // border
-
-        // disabled colors
-        lv_obj_set_style_bg_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);     // bg
-        lv_obj_set_style_border_color(this->text, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED); // border
+        // OEM+ dark: dark card button with a hairline border, white text.
+        lv_obj_set_style_bg_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x16181B : THEME_COLOR_LIGHT), LV_PART_MAIN);
+        lv_obj_set_style_border_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x24272B : THEME_COLOR_DARK), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x0F1113 : THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
+        lv_obj_set_style_border_color(this->text, lv_color_hex(ENABLE_DRIVE_UI ? 0x1B1E21 : THEME_COLOR_LIGHT), LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DISABLED);
 
         lv_obj_add_flag(this->text, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE));
         lv_obj_add_event_cb(this->text, ui_clicked_button, LV_EVENT_ALL, this);
@@ -361,8 +368,12 @@ Option::Option(lv_obj_t *parent, OptionType type, const char *text, OptionValue 
         lv_obj_set_style_opa(this->rightHandObj, LV_OPA_TRANSP, LV_PART_CURSOR | (lv_style_selector_t)LV_STATE_FOCUSED);
         // lv_obj_set_event_cb(this->rightHandObj, ta_event_handler);
 
-        lv_obj_set_style_bg_color(this->rightHandObj, lv_color_hex(THEME_COLOR_LIGHT), LV_PART_MAIN);    // bg
-        lv_obj_set_style_border_color(this->rightHandObj, lv_color_hex(THEME_COLOR_DARK), LV_PART_MAIN); // border
+        // OEM+ dark: dark field with a hairline border instead of a bright filled box.
+        lv_obj_set_style_bg_color(this->rightHandObj, lv_color_hex(ENABLE_DRIVE_UI ? 0x16181B : THEME_COLOR_LIGHT), LV_PART_MAIN);
+        lv_obj_set_style_border_color(this->rightHandObj, lv_color_hex(ENABLE_DRIVE_UI ? 0x24272B : THEME_COLOR_DARK), LV_PART_MAIN);
+#if ENABLE_DRIVE_UI
+        lv_obj_set_style_radius(this->rightHandObj, 10, LV_PART_MAIN);
+#endif
         lv_obj_set_style_text_color(this->rightHandObj, lv_color_hex(0xFFFFFF), LV_PART_MAIN);           // text
         lv_obj_set_style_text_color(this->rightHandObj, lv_color_hex(0xE0E0E0), LV_PART_TEXTAREA_PLACEHOLDER); // placeholder
 

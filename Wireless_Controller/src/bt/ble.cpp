@@ -8,6 +8,9 @@
 // Please see this for a good reference at some setup auth and ect: https://github.com/h2zero/NimBLE-Arduino/blob/master/examples/NimBLE_Client/NimBLE_Client.ino
 
 #include "ble.h"
+#include "ble_notify_guards.h"
+#include "components/profile_index.h"
+#include <atomic>
 
 #define SERVICE_UUID "679425c8-d3b4-4491-9eb2-3e3d15b625f0"
 #define STATUS_CHARACTERISTIC_UUID "66fda100-8972-4ec7-971c-3fd30b3072ac"
@@ -21,29 +24,68 @@ BLEUUID charUUID_Rest(REST_CHARACTERISTIC_UUID);
 BLEUUID charUUID_ValveControl(VALVECONTROL_CHARACTERISTIC_UUID);
 
 static bool connected = false;
+static bool offlineNoticeShown = false;
 static bool allowScan = true; // default to true so it initiates a scan on start
 static unsigned long timeoutMS = 0;
 static bool hasReceivedStatus = false;
 NimBLEClient *pClient = nullptr;
 
+// Filled on the BLE task when a connection succeeds; the UI task only reads this buffer.
+static char bleMacAddress[18] = "";
+
+static void cacheBleMac(const NimBLEAddress &address)
+{
+    const std::string mac = address.toString();
+    if (mac.size() == 17)
+    {
+        memcpy(bleMacAddress, mac.c_str(), 17);
+        bleMacAddress[17] = '\0';
+    }
+    else
+    {
+        snprintf(bleMacAddress, sizeof(bleMacAddress), "Invalid MAC");
+    }
+}
+
 const char *ble_getMAC()
 {
-    if (pClient == nullptr || !pClient->isConnected())
-    {
+    if (!connected || bleMacAddress[0] == '\0')
         return "Not connected";
-    }
-    const char *mac = pClient->getConnInfo().getAddress().toString().c_str();
-    if (strlen(mac) < 17)
-    {
-        // if the address is not 17 characters long, it is probably not a valid address
-        mac = "Invalid MAC";
-    }
-    return mac;
+    return bleMacAddress;
 }
 
 bool isConnectedToManifold()
 {
     return connected;
+}
+
+// Written on the BLE side, read from the UI task.
+static portMUX_TYPE vehicleMux = portMUX_INITIALIZER_UNLOCKED;
+static VehicleStatus vehicleStatus = {};
+static bool vehicleStatusValid = false;
+static uint32_t vehicleStatusAt = 0;
+
+static void storeVehicleStatus(const VehicleStatus &status, bool valid)
+{
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&vehicleMux);
+    vehicleStatus = status;
+    vehicleStatusValid = valid;
+    vehicleStatusAt = now;
+    portEXIT_CRITICAL(&vehicleMux);
+}
+
+bool getVehicleStatus(VehicleStatus &out)
+{
+    portENTER_CRITICAL(&vehicleMux);
+    const VehicleStatus status = vehicleStatus;
+    const bool valid = vehicleStatusValid;
+    const uint32_t at = vehicleStatusAt;
+    portEXIT_CRITICAL(&vehicleMux);
+    if (!connected || !valid || (uint32_t)(millis() - at) > 1000u)
+        return false;
+    out = status;
+    return true;
 }
 
 // Define pointer for the BLE connection
@@ -74,7 +116,23 @@ void waitUntilServiceIsReady(BLEClient *pClient, BLEUUID serviceUUID, BLERemoteS
     }
 }
 
-AuthResult authenticationResult = AUTHRESULT_WAITING;
+std::atomic<AuthResult> authenticationResult{AUTHRESULT_WAITING};
+// Non-zero = new passkey waiting for the manifold to confirm the re-auth + UPDATEKEY.
+static std::atomic<uint32_t> pendingPasskeyChange{0};
+static std::atomic<uint32_t> pendingPasskeySetAt{0};
+
+void requestPasskeyChange(uint32_t newPasskey)
+{
+    if (newPasskey < 1 || newPasskey > 999999 || pendingPasskeyChange != 0)
+        return; // one change at a time: a second re-auth would carry the already replaced key
+    // Set WAITING before publishing pending so the BLE task cannot read the new pending value
+    // together with the previous SUCCESS and send UPDATEKEY without fresh proof.
+    authenticationResult = AuthResult::AUTHRESULT_WAITING;
+    AuthPacket pkt(getblePasskey(), AuthResult::AUTHRESULT_WAITING);
+    sendRestPacket(&pkt);
+    pendingPasskeySetAt = millis();
+    pendingPasskeyChange = newPasskey;
+}
 
 std::stack<const NimBLEAdvertisedDevice *> oasmanClientsFound;
 std::vector<ble_addr_t> authblacklist;
@@ -95,7 +153,12 @@ void deletePClientIfExist()
 bool doDisconnect = false;
 void disconnect(bool showDialogOnDisconnect)
 {
+    const bool wasConnected = connected;
     connected = false;
+    if (wasConnected)
+        offlineNoticeShown = false; // a new offline period may announce once again
+    pendingPasskeyChange = 0;
+    bleMacAddress[0] = '\0';
 
     // cheeky call to tell it to restart scanning again i guess?
     allowScan = true;
@@ -121,6 +184,8 @@ void disconnect(bool showDialogOnDisconnect)
         deletePClientIfExist();
     }
 
+    storeVehicleStatus(VehicleStatus(), false);
+
     log_i("disconnected... restarting");
 }
 
@@ -138,6 +203,9 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
     {
         if (pBLERemoteCharacteristic->getUUID().toString() == charUUID_Status.toString())
         {
+            // Length guard before ANY cast/field read (args32[3] needs byte 19).
+            if (!btNotifyStatusLengthOk(length))
+                return;
             timeoutMS = millis() + 5000;
             hasReceivedStatus = true;
 
@@ -161,18 +229,30 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             currentPressures[_TANK_INDEX] = status->args16()[_TANK_INDEX].i;
             statusBittset = status->args32()[3].i;
             AIPercentage = status->args8()[10].i;
+
+            if (length >= BTOAS_PACKET_SIZE)
+            {
+                VehicleStatus vehicle;
+                const bool valid = decodeVehicleStatus(status->args, sizeof(status->args), vehicle);
+                storeVehicleStatus(vehicle, valid);
+            }
         }
     }
     if (pBLERemoteCharacteristic->getUUID().toString() == charUUID_Rest.toString())
     {
-        timeoutMS = millis() + 5000;
+        // Length guard before ANY cast/field read (cmd needs 2 bytes).
+        if (!btNotifyRestLengthOk(length))
+            return;
         BTOasPacket *pkt = (BTOasPacket *)pData;
         log_i("Rest packet received: %i", pkt->cmd);
+        if (!btNotifyCommandLengthOk(pkt->cmd, length))
+            return;
         if (pkt->cmd == AUTHPACKET)
         {
+            timeoutMS = millis() + 5000;
             log_i("Auth packet received");
             authenticationResult = ((AuthPacket *)pkt)->getBleAuthResult();
-            log_i("Auth result: %i", authenticationResult);
+            log_i("Auth result: %i", (int)authenticationResult);
             authedBleAddr = (ble_addr_t *)pBLERemoteCharacteristic->getClient()->getPeerAddress().getBase();
             log_i("Authed address: %X:%X:%X:%X:%X:%X", authedBleAddr->val[5], authedBleAddr->val[4], authedBleAddr->val[3], authedBleAddr->val[2], authedBleAddr->val[1], authedBleAddr->val[0]);
         }
@@ -183,20 +263,26 @@ void notifyCallback(BLERemoteCharacteristic *pBLERemoteCharacteristic,
             case PRESETREPORT:
             {
                 PresetPacket *profile = (PresetPacket *)pkt;
+                const int profileIdx = profile->getProfile();
+                if (!profileIndexValid(profileIdx, MAX_PROFILE_COUNT))
+                    break; // never index profilePressures[] out of range
+                timeoutMS = millis() + 5000;
 
-                profilePressures[profile->getProfile()][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
-                profilePressures[profile->getProfile()][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
-                profilePressures[profile->getProfile()][WHEEL_FRONT_DRIVER] = profile->args16()[WHEEL_FRONT_DRIVER].i;
-                profilePressures[profile->getProfile()][WHEEL_REAR_DRIVER] = profile->args16()[WHEEL_REAR_DRIVER].i;
+                profilePressures[profileIdx][WHEEL_FRONT_PASSENGER] = profile->args16()[WHEEL_FRONT_PASSENGER].i;
+                profilePressures[profileIdx][WHEEL_REAR_PASSENGER] = profile->args16()[WHEEL_REAR_PASSENGER].i;
+                profilePressures[profileIdx][WHEEL_FRONT_DRIVER] = profile->args16()[WHEEL_FRONT_DRIVER].i;
+                profilePressures[profileIdx][WHEEL_REAR_DRIVER] = profile->args16()[WHEEL_REAR_DRIVER].i;
 
                 profileUpdated = true; // this should be a semaphore and just call it directly but fuck it
                 break;
             }
             case GETCONFIGVALUES:
+                timeoutMS = millis() + 5000;
                 memcpy(util_configValues.args, pkt->args, sizeof(BTOasPacket::args));
                 *util_configValues._setValues() = true;
                 break;
             case UPDATESTATUSREQUEST:
+                timeoutMS = millis() + 5000;
                 memcpy(util_statusRequestPacket.args, pkt->args, sizeof(BTOasPacket::args));
                 util_statusRequestPacket._setStatus = true;
                 break;
@@ -385,6 +471,7 @@ bool connectToServer(const BLEAdvertisedDevice *myDevice)
     {
         if (authenticationResult == AuthResult::AUTHRESULT_SUCCESS)
         {
+            cacheBleMac(myDevice->getAddress());
             log_i("Auth success!");
             return true;
         }
@@ -396,7 +483,7 @@ bool connectToServer(const BLEAdvertisedDevice *myDevice)
             connectionErrorInfoString = "Invalid passkey!";
             return false;
         }
-        if (millis() > authEnd)
+        if ((int32_t)(millis() - authEnd) > 0)
         {
             log_i("Auth timed out");
             // pClient->disconnect();
@@ -552,24 +639,64 @@ void ble_loop()
     if (connected)
     {
 
+        // A passkey change: wait for the re-auth (WAITING) reply, then send UPDATEKEY once.
+        const uint32_t pendingKey = pendingPasskeyChange.load();
+        if (pendingKey != 0)
+        {
+            if (authenticationResult == AuthResult::AUTHRESULT_SUCCESS)
+            {
+                pendingPasskeyChange = 0;
+                AuthPacket keyPkt(pendingKey, AuthResult::AUTHRESULT_UPDATEKEY);
+                if (pRemoteChar_Rest->writeValue(keyPkt.tx(), BTOAS_PACKET_SIZE, true))
+                {
+                    setblePasskey(pendingKey);
+                    showDialog("Passkey changed", lv_color_hex(0x22bb33));
+                }
+                else
+                {
+                    showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+                }
+            }
+            else if (authenticationResult == AuthResult::AUTHRESULT_FAIL ||
+                     (uint32_t)(millis() - pendingPasskeySetAt.load()) > 3000u)
+            {
+                pendingPasskeyChange = 0;
+                // A failed re-auth costs the manifold's privileges (status stops); restoring SUCCESS
+                // lets the 5 s status timeout disconnect and reconnect with the old key.
+                authenticationResult = AuthResult::AUTHRESULT_SUCCESS;
+                showDialog("Passkey not changed", lv_color_hex(0xFF0000));
+            }
+        }
+
         BTOasPacket packet;
         bool hasPacketToSend = getBTRestPacketToSend(&packet);
         bool success = true;
         if (hasPacketToSend)
         {
 #ifndef OFFICIAL_RELEASE
-            packet.dump(); // serial dump of the full packet; dev-only, blocks the BLE task on UART
+            if (packet.cmd != BTOasIdentifier::AUTHPACKET && packet.cmd != BTOasIdentifier::STARTWEB)
+                packet.dump(); // serial dump of the full packet; dev-only, blocks the BLE task on UART
 #endif
             success = pRemoteChar_Rest->writeValue(packet.tx(), BTOAS_PACKET_SIZE, true);
             log_i("Sent rest packet!");
+            if (!success)
+            {
+                // Retry from the front so packet order is preserved.
+                requeueRestPacketFront(&packet);
+            }
         }
 
         unsigned int valveControlValue = getValveControlValue();
         if (previousValveInt != valveControlValue)
         {
-            success = success && pRemoteChar_ValveControl->writeValue((uint8_t *)&valveControlValue, 4, true);
-            previousValveInt = valveControlValue;
-            log_i("Sent valve packet!");
+            // Attempt independently of the REST write; retry until it succeeds.
+            bool valveWrite = pRemoteChar_ValveControl->writeValue((uint8_t *)&valveControlValue, 4, true);
+            if (valveWrite)
+            {
+                previousValveInt = valveControlValue;
+                log_i("Sent valve packet!");
+            }
+            success = success && valveWrite;
         }
 
         if (!success)
@@ -578,7 +705,7 @@ void ble_loop()
         }
 
         // check for connection issue
-        if (hasReceivedStatus && timeoutMS < millis())
+        if (hasReceivedStatus && (int32_t)(millis() - timeoutMS) > 0)
         {
             disconnect();
             showDialog("BLE Connection Timed Out!", lv_color_hex(0xFF0000), 30000);
@@ -608,6 +735,7 @@ void ble_loop()
             Serial.printf("Connected to server?? %i", connected);
             if (connected)
             {
+                offlineNoticeShown = false;
                 NimBLEDevice::getScan()->stop();
                 clearOasmanClientsFound();
                 showDialog("Connected to manifold", lv_color_hex(0x22bb33));
@@ -625,13 +753,17 @@ void ble_loop()
 
         if (scanCallbacks.anyFound == false)
         {
-            if (scanError)
+            if (!offlineNoticeShown)
             {
-                showDialog("Scan error please reboot controller", lv_color_hex(0xFF0000), 3000);
-            }
-            else
-            {
-                showDialog("No manifold found!", lv_color_hex(0xFF0000), 30000);
+                offlineNoticeShown = true;
+                if (scanError)
+                {
+                    showDialog("Scan error please reboot controller", lv_color_hex(0xFF0000), 3000);
+                }
+                else
+                {
+                    showDialog("No manifold found!", lv_color_hex(0xFF0000), 30000);
+                }
             }
         } else {
             // error was somewhere in the connect function, since it found a device but it errored out. Show the connection error

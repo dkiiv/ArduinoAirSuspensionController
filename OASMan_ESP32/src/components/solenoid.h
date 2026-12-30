@@ -19,6 +19,7 @@ public:
     void open();
     void close();
     bool isOpen();
+    void releaseChamberPreMark();
     SOLENOID_AI_INDEX getAIIndex();
 
     ChamberValve *getChamberValve() {

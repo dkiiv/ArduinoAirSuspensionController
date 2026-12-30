@@ -1,4 +1,5 @@
 #include "compressor.h"
+#include "compressor_freeze.h"
 #include "airSuspensionUtil.h"
 
 Compressor::Compressor() {}
@@ -60,7 +61,7 @@ float Compressor::readTankPressureNow()
 
 bool Compressor::isFrozen()
 {
-    return (millis() < this->pauseExecutionUntilTime);
+    return compressorFreezeActive((uint32_t)millis(), (uint32_t)this->pauseExecutionUntilTime);
 }
 
 bool Compressor::isOn()
@@ -96,6 +97,16 @@ void Compressor::enableDisableOverride(bool enable)
             this->s_trigger.close();
         }
     }
+}
+
+void Compressor::pauseForVent(uint32_t ms)
+{
+    // Uses the existing freeze window: loop() closes the trigger and returns while frozen.
+    // Extend only when the remaining frozen time is shorter than the requested pause
+    // (wrap-safe subtraction form, not an addition-based deadline comparison). The manual
+    // disable sentinel is preserved.
+    const uint32_t now = (uint32_t)millis();
+    this->pauseExecutionUntilTime = compressorExtendFreeze(now, (uint32_t)this->pauseExecutionUntilTime, ms);
 }
 
 void Compressor::updateFreezeTimer(unsigned long curTime)
@@ -146,7 +157,7 @@ void Compressor::loop()
     // if compressor is on, check if it is frozen by checking every 15 seconds or so the value, and if the change is less than 3psi then tell the compressor to pause for a bit. if compressor is not running, continually update last read time and pressure.
     if (this->s_trigger.isOpen() && !isAnyWheelActive())
     {
-        if (this->lastFreezeTime + FREEZE_TIME_CHECK_MS < curTime)
+        if ((uint32_t)(curTime - this->lastFreezeTime) > FREEZE_TIME_CHECK_MS)
         {
 
             float changeOverLastTimeframe = this->getTankPressure() - this->freezeTimerLastReadValue;
@@ -154,7 +165,9 @@ void Compressor::loop()
             if (changeOverLastTimeframe < 1.75f && changeOverLastTimeframe >= 0)
             {
                 // compressor is deemed frozen, tell it to pause execution until set time in the future
-                this->pauseExecutionUntilTime = curTime + FREEZE_TIME_PAUSE_MS;
+                // (shared ULONG_MAX-respecting helper: manual disable cannot be overwritten)
+                this->pauseExecutionUntilTime =
+                    compressorExtendFreeze((uint32_t)curTime, (uint32_t)this->pauseExecutionUntilTime, FREEZE_TIME_PAUSE_MS);
             }
 
             this->updateFreezeTimer(curTime);
@@ -173,13 +186,25 @@ void Compressor::loop()
         return;
     }
 
-    // if vehicle is off disable compressor
+    // Automatic compressor operation requires the vehicle to be on AND in use: the phone app
+    // connected, gear not P / speed > 0 (CAN bridge), or the accessory wire. A parked, awake car
+    // with nobody in it must not run the compressor (battery drain).
+#if ENABLE_CAN_BRIDGE
+    if (!isVehicleOn() || !isVehicleInUse())
+    {
+        if (!isVehicleOn())
+            this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
+        this->s_trigger.close();
+        return;
+    }
+#else
     if (!isVehicleOn())
     {
         this->accessoryOnTime = 0; // acc dropped, so the crank offset starts over next time it comes back
         this->s_trigger.close();
         return;
     }
+#endif
 
     // first loop with accessory power (which on a fresh boot is right after power up), start the crank offset window
     if (this->accessoryOnTime == 0)

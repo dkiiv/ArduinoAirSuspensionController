@@ -1,0 +1,13 @@
+VERSION ""
+
+NS_ :
+BS_:
+
+BU_: ECU
+
+BO_ 800 LowSnaMsg: 8 ECU
+ SG_ LowSnaSpeed : 0|16@1+ (0.01,0) [0|300] "" ECU
+ SG_ LowSnaGear : 16|4@1+ (1,0) [0|15] "" ECU
+
+VAL_ 800 LowSnaSpeed 254 "sna" 255 "SNA" ;
+VAL_ 800 LowSnaGear 1 "DI_GEAR_P" 2 "DI_GEAR_R" 3 "DI_GEAR_N" 4 "DI_GEAR_D" 7 "Sna" ;

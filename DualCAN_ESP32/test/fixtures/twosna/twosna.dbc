@@ -1,0 +1,11 @@
+VERSION ""
+
+NS_ :
+BS_:
+
+BU_: ECU
+
+BO_ 700 TwoSnaMsg: 8 ECU
+ SG_ TwoSnaSpeed : 0|16@1+ (0.01,0) [0|300] "" ECU
+
+VAL_ 700 TwoSnaSpeed 254 "SNA" 255 "SNA_ALT" ;

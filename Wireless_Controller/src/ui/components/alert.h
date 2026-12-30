@@ -19,6 +19,7 @@ struct GlobalAlertState
     bool hasActiveAlert;       // True if there's an active (non-dismissed) alert
     bool isDismissed;          // True if the alert was dismissed
     void *originScreen;        // Pointer to the screen that first showed this alert
+    unsigned long expiry;      // Deadline of currentMessage (shared across screens)
 };
 
 extern GlobalAlertState globalAlertState;

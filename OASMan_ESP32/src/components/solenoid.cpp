@@ -46,6 +46,13 @@ bool Solenoid::isOpen()
 {
     return this->bopen;
 }
+
+void Solenoid::releaseChamberPreMark()
+{
+    if (this->chamber_valve != NULL && !this->bopen)
+        this->chamber_valve->releasePreMarkedReference(this);
+}
+
 SOLENOID_AI_INDEX Solenoid::getAIIndex() 
 {
     return this->aiIndex;
